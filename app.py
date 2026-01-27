@@ -240,6 +240,7 @@ PROFESSIONAL_FEES_IT_KEYWORDS = [
     "authnet gateway", "authnet",
     "stripe", "cardconnect",
     "apple.com",
+    "mighty networks", "mighty network",
 ]
 PROFESSIONAL_FEES_ACCT_KEYWORDS = ["cpa", "accounting", "bookkeeping", "tax prep", "tax preparation", "quickbooks"]
 PROFESSIONAL_FEES_LEGAL_KEYWORDS = ["cooley", "legal", "attorney", "law firm", "counsel"]
@@ -423,8 +424,22 @@ def infer_990_functional_category(
 
     # ----------------------------------------------------------
     # AMBIGUOUS - Needs manual review (return blank)
+    # BUT FIRST: Check for specific travel/meeting context clues
     # ----------------------------------------------------------
-    # Travel - could be Program, M&G, or Fundraising
+    
+    # Board travel / Board governance = M&G
+    if any(x in label_common.lower() for x in ["board travel", "executive conclave", "board meeting", "board governance"]):
+        return "M&G"
+    if any(x in label_990.lower() for x in ["board travel", "executive conclave", "board meeting", "board governance"]):
+        return "M&G"
+    
+    # Member outreach travel = Program
+    if any(x in label_common.lower() for x in ["member outreach", "outreach travel", "recruitment"]):
+        return "Program"
+    if any(x in label_990.lower() for x in ["member outreach", "outreach travel", "recruitment"]):
+        return "Program"
+    
+    # Generic Travel (no context clues) - needs manual review
     if label_common == "Travel" or label_990 == "Travel":
         return ""
     if "17 - Travel" in expense_line_990:
@@ -455,17 +470,27 @@ def infer_990_functional_category(
         # Check if we have any clear signal from labels
         # If label is blank or generic, needs review
         if label_common == "" and label_990 == "":
-            return ""
+            return "M&G"  # Default fallback for unlabeled expenses
         # Postage/Supplies typically M&G
         if any(x in label_common.lower() for x in ["postage", "supplies", "office"]):
             return "M&G"
         if any(x in label_990.lower() for x in ["postage", "supplies", "office"]):
             return "M&G"
-        # Default to needing review
-        return ""
+        # Default to M&G for remaining Category 23 items
+        return "M&G"
 
-    # Default: if we can't determine, leave blank for manual review
-    return ""
+    # ----------------------------------------------------------
+    # FINAL FALLBACK: Ensure every expense gets a category
+    # ----------------------------------------------------------
+    # Program indicators (social events, awards, scholarships, networking, FAO Bridge, job fairs)
+    program_keywords = ["social", "award", "scholarship", "networking", "chapter", "member", "event", "dinner", "reception", "fao bridge", "bridge program", "job fair", "career fair"]
+    if any(x in label_common.lower() for x in program_keywords):
+        return "Program"
+    if any(x in label_990.lower() for x in program_keywords):
+        return "Program"
+    
+    # Default fallback: M&G (most conservative for ambiguous expenses)
+    return "M&G"
 
 
 # ============================================================
@@ -927,7 +952,7 @@ Most common for FAOA:
 - `24 - Other expenses` — Misc (Gala costs often go here)
 
 ### Functional Category (IMPORTANT for Part IX)
-**Every expense needs one of these three:**
+**Every expense needs one of these three** (leave blank for revenue — it doesn't apply):
 
 | Category | Use For | FAOA Examples |
 |----------|---------|---------------|
@@ -935,7 +960,7 @@ Most common for FAOA:
 | **M&G** | Admin/overhead | Board governance travel, accounting, legal, IT, bank fees |
 | **Fundraising** | Raising money | Gala expenses, 5K race costs, donor cultivation |
 
-⚠️ **Blank Functional Category = needs your input.** See the "FUNCTIONAL CATEGORY DECISION GUIDE" expander above.
+⚠️ **Blank Functional Category on an expense = needs your input.** See the "FUNCTIONAL CATEGORY DECISION GUIDE" expander above.
 """)
 
     f990_cols = ["_RowID", "Date", "Description", "Amount", "Form 990 Revenue Line", "Form 990 Expense Line", "Form 990 Functional Category", "Itemization Label (990)"]
@@ -970,12 +995,28 @@ Most common for FAOA:
     )
     df.update(edited_990)
 
+    # Re-infer functional category for any still-blank expenses after manual label edits
+    expense_mask_review = df["Amount"] < 0
+    still_blank_review = (df["Form 990 Functional Category"] == "") & expense_mask_review
+    if still_blank_review.any():
+        df.loc[still_blank_review, "Form 990 Functional Category"] = [
+            infer_990_functional_category(c, lc, l990, exp, a)
+            for c, lc, l990, exp, a in zip(
+                df.loc[still_blank_review, "IRS Category (1023)"],
+                df.loc[still_blank_review, "Itemization Label (Common)"],
+                df.loc[still_blank_review, "Itemization Label (990)"],
+                df.loc[still_blank_review, "Form 990 Expense Line"],
+                df.loc[still_blank_review, "Amount"]
+            )
+        ]
+
 # ============================================================
 # SEPARATE 990 FUNCTIONAL CATEGORY REVIEW (for items not in main review)
 # ============================================================
-# Find expenses that need functional category but weren't in the main review
+# Find EXPENSES that need functional category but weren't in the main review
+# (Revenue doesn't need functional category - only expenses do)
 needs_functional_only = df["_Needs 990 Functional Review"] & ~df["_Needs Review"]
-functional_only_df = df[needs_functional_only].copy()
+functional_only_df = df[needs_functional_only & (df["Amount"] < 0)].copy()
 
 if not functional_only_df.empty:
     st.subheader("Form 990 Functional Category Review")
@@ -1014,6 +1055,24 @@ These expenses were **auto-categorized** for 1023/990-EZ but need a **Functional
         key="func_only_editor",
     )
     df.update(edited_func)
+
+# ============================================================
+# RE-INFER FUNCTIONAL CATEGORY FOR ANY STILL-BLANK EXPENSES
+# (catches cases where treasurer updated labels but not functional category)
+# ============================================================
+expense_mask = df["Amount"] < 0
+still_blank = (df["Form 990 Functional Category"] == "") & expense_mask
+if still_blank.any():
+    df.loc[still_blank, "Form 990 Functional Category"] = [
+        infer_990_functional_category(c, lc, l990, exp, a)
+        for c, lc, l990, exp, a in zip(
+            df.loc[still_blank, "IRS Category (1023)"],
+            df.loc[still_blank, "Itemization Label (Common)"],
+            df.loc[still_blank, "Itemization Label (990)"],
+            df.loc[still_blank, "Form 990 Expense Line"],
+            df.loc[still_blank, "Amount"]
+        )
+    ]
 
 # ============================================================
 # FINAL TABLE
