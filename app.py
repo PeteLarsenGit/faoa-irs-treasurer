@@ -307,11 +307,11 @@ def classify_row(row: pd.Series) -> tuple[str, bool, bool, str]:
     if any(k in desc for k in PROFESSIONAL_FEES_IT_KEYWORDS):
         return CATEGORY_LABELS["22"], False, False, PF_IT
     if any(k in desc for k in PROFESSIONAL_FEES_LEGAL_KEYWORDS):
-        return CATEGORY_LABELS["22"], False, False, PF_LEGAL
-    if any(k in desc for k in PROFESSESSIONAL_FEES_ACCT_KEYWORDS := PROFESSIONAL_FEES_ACCT_KEYWORDS):
-        return CATEGORY_LABELS["22"], False, False, PF_ACCT
-    if any(k in desc for k in PROFESSIONAL_FEES_MKT_KEYWORDS):
-        return CATEGORY_LABELS["22"], False, False, PF_MKT
+    return CATEGORY_LABELS["22"], False, False, PF_LEGAL
+if any(k in desc for k in PROFESSIONAL_FEES_ACCT_KEYWORDS):
+    return CATEGORY_LABELS["22"], False, False, PF_ACCT
+if any(k in desc for k in PROFESSIONAL_FEES_MKT_KEYWORDS):
+    return CATEGORY_LABELS["22"], False, False, PF_MKT
     if any(k in desc for k in PROFESSIONAL_FEES_SERVICES_KEYWORDS):
         return CATEGORY_LABELS["22"], False, False, PF_SERV
 
