@@ -170,6 +170,8 @@ ITEMIZATION_PRESETS = [
     PF_IT, PF_ACCT, PF_LEGAL, PF_MKT, PF_SERV,
     "Travel",
     "Conference/Meeting",
+    "Member networking event",
+    "Chapter event",
     "PME Awards",
     "Fundraising Event – Gala (venue)",
     "Fundraising Event – Gala (catering)",
@@ -362,6 +364,12 @@ def infer_990_functional_category(
     if code == "16":
         return "Program"
 
+    # Member networking and chapter events
+    if any(x in label_common.lower() for x in ["member networking", "chapter event"]):
+        return "Program"
+    if any(x in label_990.lower() for x in ["member networking", "chapter event"]):
+        return "Program"
+
     # Journal-related expenses
     if any(x in label_common.lower() for x in ["journal", "faoa journal"]):
         return "Program"
@@ -372,10 +380,16 @@ def infer_990_functional_category(
     if "fao bridge" in label_common.lower() or "fao bridge" in label_990.lower():
         return "Program"
 
-    # Grant/scholarship labels
+    # Grant/scholarship/PME Awards labels
     if any(x in label_common.lower() for x in ["grant", "scholarship", "pme award"]):
         return "Program"
     if any(x in label_990.lower() for x in ["grant", "scholarship", "pme award"]):
+        return "Program"
+
+    # Member networking events (chapter events, socials, etc.)
+    if any(x in label_common.lower() for x in ["member networking", "chapter event", "networking event"]):
+        return "Program"
+    if any(x in label_990.lower() for x in ["member networking", "chapter event", "networking event"]):
         return "Program"
 
     # 990 Expense Lines 1-4 = Grants and member benefits
