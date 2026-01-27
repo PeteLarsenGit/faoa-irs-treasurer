@@ -86,7 +86,7 @@ year = st.number_input(
     max_value=2100,
     value=2024,
     step=1,
-    help="Enter the calendar year for this statement (e.g., 2024).",
+    help="Enter the calendar year for this statement (e.g., 2026).",
 )
 
 # -----------------------------
@@ -116,56 +116,58 @@ EXPENSE_CODES = {"14", "15", "16", "18", "19", "22", "23"}
 LARGE_SPONSOR_THRESHOLD = 500.0  # adjust if you want a different cutoff
 
 # -----------------------------
-# KEYWORD SETS (centralized)
+# PROFESSIONAL FEES SUBCATEGORIES (Itemization Labels)
 # -----------------------------
-# Professional fees (Category 22) — includes ALL SaaS / subscriptions / hosting tools
-PROFESSIONAL_FEES_KEYWORDS = [
-    # Legal / accounting / contractors / consulting
-    "cooley", "legal", "attorney", "law firm",
-    "cpa", "accounting", "bookkeeping",
-    "consulting fee", "upwork",
+PF_IT = "Professional Fees (IT Services)"
+PF_ACCT = "Professional Fees (Accounting Fees)"
+PF_LEGAL = "Professional Fees (Legal Fees)"
+PF_MKT = "Professional Fees (Marketing/Advertising)"
+PF_SERV = "Professional Fees (Services)"
 
-    # Payment/processing platforms that you want treated as professional fees
-    "authnet gateway",
-    "affinipay", "affinipayllc",
-
-    # Office / productivity / core software
-    "g suite", "gsuite", "google workspace", "google*gsuite",
-
-    # Membership/association platforms / SaaS
-    "wild apricot", "wildapricot",
+# -----------------------------
+# KEYWORD SETS
+# -----------------------------
+# IT Services (SaaS, hosting, platforms, subscriptions)
+PROFESSIONAL_FEES_IT_KEYWORDS = [
     "airtable.com", "airtable",
-    "convertkit", "kit.com", "kit prev", "httpskit.com",
-
-    # Web / domains / hosting / site builders (YOU asked: treat as professional fees)
-    "squarespace", "sqsp", "sqsp*",
+    "g suite", "gsuite", "google workspace", "google*gsuite",
+    "wild apricot", "wildapricot",
+    "squarespace", "squaresp", "httpssquaresp", "sqsp", "sqsp*",
+    "convertkit", "kit.com", "httpskit.com",
     "networksolutio", "network solutions",
-    "website", "hosting",  # broad; remove if this causes false positives
-    "domain", "dns",
-
-    # Common app store / subscriptions
     "apple.com",
-
-    # Other common org tooling you may later add:
-    # "mailchimp", "zoom", "slack", "microsoft", "office365", "dropbox"
+    # payment platforms / processors used as services/tools
+    "authnet gateway", "authnet",
+    "stripe", "cardconnect",
 ]
 
-# Remaining operating expenses (Category 23) — keep this narrow
-OTHER_EXPENSES_KEYWORDS = [
-    "bkcrd fees", "merchant fee",
-    "cardconnect", "processing fee",
-    # add bank fees, postage, supplies, etc. here as you discover them
+# Accounting Fees
+PROFESSIONAL_FEES_ACCT_KEYWORDS = [
+    "cpa", "accounting", "bookkeeping", "tax prep", "tax preparation", "quickbooks",
+]
+
+# Legal Fees
+PROFESSIONAL_FEES_LEGAL_KEYWORDS = [
+    "cooley", "legal", "attorney", "law firm", "counsel",
+]
+
+# Marketing / Advertising
+PROFESSIONAL_FEES_MKT_KEYWORDS = [
+    "advertis", "marketing", "promo", "promotion", "facebook ads", "google ads", "linkedin",
+    "mailchimp", "constant contact",
+]
+
+# Services (non-IT consulting / contractors)
+PROFESSIONAL_FEES_SERVICES_KEYWORDS = [
+    "consulting", "consultant", "contractor", "upwork",
 ]
 
 # -----------------------------
 # CORE CLASSIFICATION LOGIC
 # -----------------------------
-def classify_row(row: pd.Series) -> tuple[str, bool, bool]:
+def classify_row(row: pd.Series) -> tuple[str, bool, bool, str]:
     """
-    Return (IRS category label, needs_review, potential_sponsorship).
-
-    needs_review = True  => we want treasurer input.
-    potential_sponsorship = True => large positive deposit likely to be a sponsor.
+    Return (IRS category label, needs_review, potential_sponsorship, itemization_label_suggestion)
     """
     desc = str(row.get("Description", "")).lower()
     amount_raw = row.get("Amount", 0)
@@ -179,12 +181,11 @@ def classify_row(row: pd.Series) -> tuple[str, bool, bool]:
     if "balance" in desc and not any(
         kw in desc for kw in ["deposit", "withdrawal", "paid from", "pos debit", "ach"]
     ):
-        return "IGNORE", False, False
+        return "IGNORE", False, False, ""
 
     # ---- INTERNAL TRANSFERS TO/FROM SAVINGS (IGNORE) ----
     if "transfer" in desc and "savings" in desc:
-        # Internal move between checking and savings; not revenue or expense
-        return "IGNORE", False, False
+        return "IGNORE", False, False, ""
 
     potential_sponsorship = False
 
@@ -194,65 +195,75 @@ def classify_row(row: pd.Series) -> tuple[str, bool, bool]:
 
     # Membership via Affinipay
     if "affinipay" in desc and amount > 0:
-        return CATEGORY_LABELS["2"], False, False
+        return CATEGORY_LABELS["2"], False, False, ""
 
     # Stripe transfers – journal vs membership (cutoff = $9)
     if "stripe transfer" in desc and amount > 0:
-        if abs(amount) < 9:  # < $9 → Category 9 (journal-type exempt receipts)
-            return CATEGORY_LABELS["9"], False, False  # we'll also auto-label later
+        if abs(amount) < 9:
+            return CATEGORY_LABELS["9"], False, False, "Journal subscriptions"
         else:
-            return CATEGORY_LABELS["2"], False, False
+            return CATEGORY_LABELS["2"], False, False, ""
 
     # Corporate sponsorships / donations (explicitly identifiable)
     if any(x in desc for x in ["sponsorship", "sponsor", "corp sponsor", "donation", "donor"]):
-        # Explicit donations → Category 1, still want sponsor name
-        return CATEGORY_LABELS["1"], True, True
+        return CATEGORY_LABELS["1"], True, True, ""
 
-    # Interest income
+    # Interest income (NEW: label savings interest explicitly)
     if "interest" in desc and amount > 0:
-        return CATEGORY_LABELS["3"], False, False
+        # If your bank includes "savings" in the interest line, label it as Interest on Savings
+        if "savings" in desc:
+            return CATEGORY_LABELS["3"], False, False, "Interest on Savings"
+        return CATEGORY_LABELS["3"], False, False, ""
 
     # -----------------
     # EXPENSE RULES
     # -----------------
 
-    # Professional fees — ALL SaaS / subscriptions / hosting, etc.
-    if any(k in desc for k in PROFESSIONAL_FEES_KEYWORDS):
-        return CATEGORY_LABELS["22"], False, False
+    # Professional fees subcategories (Category 22) + auto itemization label
+    if any(k in desc for k in PROFESSIONAL_FEES_LEGAL_KEYWORDS):
+        return CATEGORY_LABELS["22"], False, False, PF_LEGAL
 
-    # Other expenses (narrow list)
-    if any(k in desc for k in OTHER_EXPENSES_KEYWORDS):
-        return CATEGORY_LABELS["23"], False, False
+    if any(k in desc for k in PROFESSIONAL_FEES_ACCT_KEYWORDS):
+        return CATEGORY_LABELS["22"], False, False, PF_ACCT
+
+    if any(k in desc for k in PROFESSIONAL_FEES_MKT_KEYWORDS):
+        return CATEGORY_LABELS["22"], False, False, PF_MKT
+
+    if any(k in desc for k in PROFESSIONAL_FEES_SERVICES_KEYWORDS):
+        return CATEGORY_LABELS["22"], False, False, PF_SERV
+
+    if any(k in desc for k in PROFESSIONAL_FEES_IT_KEYWORDS):
+        return CATEGORY_LABELS["22"], False, False, PF_IT
 
     # Awards donated to PME (Maxter Group, Awards Recognition)
     if any(x in desc for x in ["awards recognition", "maxter group"]):
-        return CATEGORY_LABELS["15"], False, False
+        return CATEGORY_LABELS["15"], False, False, ""
 
     # Chapter events / member-focused events
-    # Always require review + label, since these sometimes should be fundraising (14).
     if any(x in desc for x in [
         "chapter event", "chapter dinner", "chapter lunch", "chapter meeting",
         "paypal *sam", "paypal sam"
     ]):
-        return CATEGORY_LABELS["16"], True, False  # Needs Review for 16
+        return CATEGORY_LABELS["16"], True, False, ""
+
+    # Payment processor / merchant fees (non-authnet/affinipay/stripe which are treated above)
+    if any(x in desc for x in ["bkcrd fees", "merchant fee", "processing fee"]):
+        return CATEGORY_LABELS["23"], False, False, ""
 
     # Interest expense
     if "interest" in desc and amount < 0:
-        return CATEGORY_LABELS["19"], False, False
+        return CATEGORY_LABELS["19"], False, False, ""
 
     # -----------------
     # FALLBACKS → TREASURER REVIEW REQUIRED
     # -----------------
     if amount > 0:
-        # Large unknown positive deposit → likely sponsorship
         if amount >= LARGE_SPONSOR_THRESHOLD:
             potential_sponsorship = True
-            return CATEGORY_LABELS["1"], True, potential_sponsorship
-        # Smaller unknown revenue
-        return CATEGORY_LABELS["7"], True, False
+            return CATEGORY_LABELS["1"], True, True, ""
+        return CATEGORY_LABELS["7"], True, False, ""
     else:
-        # Unmatched withdrawals → other expenses (needs review; may be flagged for further investigation)
-        return CATEGORY_LABELS["23"], True, False
+        return CATEGORY_LABELS["23"], True, False, ""
 
 
 # -----------------------------
@@ -324,11 +335,15 @@ df["Year"] = int(year)
 # APPLY CLASSIFICATION
 # -----------------------------
 result = df.apply(classify_row, axis=1, result_type="expand")
-result.columns = ["IRS Category", "Needs Review", "Potential Sponsorship"]
-df[["IRS Category", "Needs Review", "Potential Sponsorship"]] = result
+result.columns = ["IRS Category", "Needs Review", "Potential Sponsorship", "Itemization Suggestion"]
+df[["IRS Category", "Needs Review", "Potential Sponsorship", "Itemization Suggestion"]] = result
 
-# Drop ignored rows (balances, internal savings transfers, etc.)
+# Drop ignored rows
 df = df[df["IRS Category"] != "IGNORE"]
+
+# Auto-fill Itemization Label if blank and suggestion exists
+blank_itemization = (df["Itemization Label"] == "") & (df["Itemization Suggestion"] != "")
+df.loc[blank_itemization, "Itemization Label"] = df.loc[blank_itemization, "Itemization Suggestion"]
 
 # -----------------------------
 # STRIPE < $9 → JOURNAL SUBSCRIPTIONS (AUTO)
@@ -340,10 +355,7 @@ journal_mask = (
     & (amount_series.abs() < 9)
 )
 
-# Ensure they are Category 9 (journal-type exempt receipts)
 df.loc[journal_mask, "IRS Category"] = CATEGORY_LABELS["9"]
-
-# Auto-set itemization label if not already set
 df.loc[journal_mask & (df["Itemization Label"] == ""), "Itemization Label"] = "Journal subscriptions"
 
 # -----------------------------
@@ -353,13 +365,11 @@ st.subheader("Categorized transactions (initial pass)")
 st.dataframe(df.head(50))
 
 # Force review for categories that require itemization:
-# 7 (Other revenue), 9 (Gross receipts from exempt purpose),
-# 15 (Contributions paid out), 16 (Disbursements to/for members), 23 (Other expenses)
 df["Needs Review"] = df["Needs Review"] | df["IRS Category"].str.startswith(
     ("7 ", "9 ", "15 ", "16 ", "23 ")
 )
 
-# But Stripe 'journal subscription' transfers under $9 are handled automatically
+# Journal subscriptions under $9 are handled automatically
 df.loc[journal_mask, "Needs Review"] = False
 
 # -----------------------------
@@ -370,8 +380,11 @@ review_df = df[df["Needs Review"]]
 if not review_df.empty:
     st.subheader("Manual Reconciliation")
 
-    st.markdown("""
+    st.markdown(f"""
 The rows below **must** be reviewed and reconciled:
+
+- **Category 3 – GROSS INVESTMENT INCOME:**  
+  Interest credited to the FAOA **savings account** should use Itemization Label: `Interest on Savings`.
 
 - **Category 7 – OTHER REVENUE:**  
   Use **Itemization Label** to group similar types (e.g., `Journal ads`, `Misc reimbursements`).  
@@ -384,14 +397,23 @@ The rows below **must** be reviewed and reconciled:
 
 - **Category 16 – DISBURSEMENTS TO/FOR MEMBERS:**  
   These are **individual events**. For each row:  
-  - Fill **Member/Event Label** (e.g., `Hawaii Chapter Event – Mar 2024`)  
+  - Fill **Member/Event Label** (e.g., `Hawaii Chapter Event – Mar 2026`)  
   - Fill **Event Location** (e.g., `Honolulu, HI`)  
   - Fill **Event Purpose** (e.g., `Networking & professional development`)  
+
+- **Category 22 – PROFESSIONAL FEES (Subcategories):**  
+  Category 22 is automatically assigned, and the tool will auto-fill Itemization Label with one of:  
+  - `{PF_IT}` (SaaS, website/platform tools, hosting, membership/portal tools, email distribution, payment platforms)  
+  - `{PF_ACCT}` (CPA, bookkeeping, tax preparation)  
+  - `{PF_LEGAL}` (attorneys/law firms)  
+  - `{PF_MKT}` (marketing/advertising services)  
+  - `{PF_SERV}` (other paid services/consulting)  
+  You can adjust the Itemization Label if the tool guessed wrong.
 
 - **Category 23 – OTHER EXPENSES NOT CLASSIFIED ABOVE:**  
   Use **Itemization Label** to describe the type (e.g., `Bank fees`, `Postage`, `Supplies`, `Misc operating expense`).  
   If a transaction **cannot be clearly associated with any known or documented FAOA activity or purpose**,  
-  set **Needs Further Investigation** to **True** (Treasurer deems further investigation).
+  set **Needs Further Investigation** to **True**.
 
 - **Potential Sponsorships (large deposits):**  
   Any row with **“Potential Sponsorship = True”** is a large deposit that is **probably a sponsorship**.  
@@ -405,12 +427,10 @@ The rows below **must** be reviewed and reconciled:
 - Fill in the text fields where applicable.
 """)
 
-    # YOUR requested big, clear label — after "How to edit" bullets and before the table:
     st.markdown("## Lines to be Manually Reviewed, Labeled, and Reconciled:")
 
     cat_options = list(CATEGORY_LABELS.values())
 
-    # Reorder columns so IRS Category is 4th and Needs Further Investigation is 5th
     desired_order = [
         "Date",
         "Description",
@@ -439,12 +459,12 @@ The rows below **must** be reviewed and reconciled:
                 help="Click once in the cell, then choose from the dropdown list.",
             ),
             "Itemization Label": st.column_config.TextColumn(
-                "Itemization Label (for 7, 9, 15, 23)",
-                help="Short label for consolidated itemization (e.g., 'Journal ads', 'Grant – NDU', 'Bank fees').",
+                "Itemization Label (used for itemization and Category 22 subcategories)",
+                help="Short standardized label (e.g., 'Journal ads', 'Interest on Savings', 'Professional Fees (Legal Fees)').",
             ),
             "Member/Event Label": st.column_config.TextColumn(
                 "Member/Event Label (for Category 16 items)",
-                help="Name the event, e.g., 'Hawaii Chapter Event – Mar 2024'.",
+                help="Name the event, e.g., 'Hawaii Chapter Event – Mar 2026'.",
             ),
             "Event Location": st.column_config.TextColumn(
                 "Event Location (for Category 16 items)",
@@ -473,7 +493,6 @@ The rows below **must** be reviewed and reconciled:
         key="review_editor",
     )
 
-    # Update main df with treasurer's selections
     df.update(review_df)
 
 # After manual edits, we no longer care about Needs Review flag in outputs
@@ -492,7 +511,6 @@ summary = (
     .sort_values("IRS Category")
 )
 
-# Attach Month / Year to summary (for annual consolidation)
 summary["Month"] = month_number
 summary["Year"] = int(year)
 
@@ -503,21 +521,13 @@ st.dataframe(summary)
 # EXPORTS – MACHINE CSV + TEXT REPORT
 # -----------------------------
 def build_monthly_activity_csv(df: pd.DataFrame) -> bytes:
-    """
-    Machine-readable FAOA Monthly Financial Activity Report:
-    - One row per transaction
-    - Includes Month, Year, IRS Category code & label, and all itemization fields
-    This is what you'll import 1–12 of into the annual consolidation tool.
-    """
     out = df.copy()
 
-    # Split IRS Category into code + label
     out["IRS Category Code"] = out["IRS Category"].str.split(" ", n=1).str[0]
     out["IRS Category Label"] = (
         out["IRS Category"].str.split(" ", n=1).str[1].str.lstrip("- ").fillna("")
     )
 
-    # Ensure consistent column order
     cols_order = [
         "Year",
         "Month",
@@ -535,7 +545,6 @@ def build_monthly_activity_csv(df: pd.DataFrame) -> bytes:
         "Needs Further Investigation",
     ]
 
-    # Ensure all required columns exist
     for c in cols_order:
         if c not in out.columns:
             if c in ["Amount", "Month", "Year"]:
@@ -546,7 +555,6 @@ def build_monthly_activity_csv(df: pd.DataFrame) -> bytes:
                 out[c] = ""
 
     out = out[cols_order]
-
     return out.to_csv(index=False).encode("utf-8")
 
 
@@ -556,9 +564,6 @@ def build_text_report(
     month_name: str,
     year_val: int,
 ) -> bytes:
-    """
-    Human-readable monthly report as plain text.
-    """
     out = io.StringIO()
 
     out.write(f"{month_name} {year_val} Foreign Area Officer Association Financial Report\n")
@@ -682,9 +687,11 @@ def build_text_report(
     return out.getvalue().encode("utf-8")
 
 
+# Build exports
 monthly_report_csv = build_monthly_activity_csv(df)
 text_report = build_text_report(df, summary, month_name, int(year))
 
+# Download buttons
 st.download_button(
     label="Download FAOA Monthly Financial Activity Report (machine-readable CSV)",
     data=monthly_report_csv,
