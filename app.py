@@ -14,8 +14,7 @@ Upload a **CSV or Excel** bank statement and this tool will:
 
 1. Classify each transaction into **FAOA IRS Categories** (used for 1023/990-EZ reporting)  
 2. Add **Form 990** revenue/expense line tagging (year-end tax prep)  
-3. Add **Form 990 Functional Expense** tagging (Program vs M&G vs Fundraising) for Part IX columns  
-4. Produce summaries and allow exports  
+3. Produce summaries and allow exports  
 
 **Assumptions:**
 - Your file includes at least: `Description` and `Amount`
@@ -152,15 +151,6 @@ FORM990_EXPENSE_OPTIONS = {
 FORM990_EXPENSE_LIST = list(FORM990_EXPENSE_OPTIONS.values())
 
 # ============================================================
-# NEW: FORM 990 FUNCTIONAL EXPENSE (Part IX cols B/C/D)
-# Allowed values must match exactly.
-# ============================================================
-FUNC_PROGRAM = "B - Program service"
-FUNC_MG = "C - Management and general"
-FUNC_FUND = "D - Fundraising"
-FORM990_FUNCTIONAL_OPTIONS = ["", FUNC_PROGRAM, FUNC_MG, FUNC_FUND]
-
-# ============================================================
 # COMMON PRESETS (dropdown) — still allows free text
 # Travel simplified to one label: Travel
 # ============================================================
@@ -231,28 +221,6 @@ def coerce_amount(x) -> float:
     except Exception:
         return 0.0
 
-def get_1023_code(cat_1023: str) -> str:
-    if not cat_1023:
-        return ""
-    s = str(cat_1023).strip()
-    if s == "" or s == "IGNORE":
-        return ""
-    return s.split(" ", 1)[0]
-
-def get_990_exp_code(exp_line: str) -> str:
-    if not exp_line:
-        return ""
-    s = str(exp_line).strip()
-    if s == "":
-        return ""
-    return s.split(" ", 1)[0]  # "11b", "14", etc.
-
-def has_event_fields(row: pd.Series) -> bool:
-    return any(
-        str(row.get(f, "") or "").strip() != ""
-        for f in ["Member/Event Label", "Event Location", "Event Purpose"]
-    )
-
 # ============================================================
 # AUTO-CLASSIFICATION KEYWORDS
 # ============================================================
@@ -308,7 +276,7 @@ def classify_row(row: pd.Series) -> tuple[str, bool, bool, str]:
         return CATEGORY_LABELS["22"], False, False, PF_IT
     if any(k in desc for k in PROFESSIONAL_FEES_LEGAL_KEYWORDS):
         return CATEGORY_LABELS["22"], False, False, PF_LEGAL
-    if any(k in desc for k in PROFESSESSIONAL_FEES_ACCT_KEYWORDS := PROFESSIONAL_FEES_ACCT_KEYWORDS):
+    if any(k in desc for k in PROFESSIONAL_FEES_ACCT_KEYWORDS):
         return CATEGORY_LABELS["22"], False, False, PF_ACCT
     if any(k in desc for k in PROFESSIONAL_FEES_MKT_KEYWORDS):
         return CATEGORY_LABELS["22"], False, False, PF_MKT
@@ -338,119 +306,6 @@ def classify_row(row: pd.Series) -> tuple[str, bool, bool, str]:
         return CATEGORY_LABELS["7"], True, False, ""
 
     return CATEGORY_LABELS["23"], True, False, ""
-
-
-# ============================================================
-# 990 REVENUE/EXPENSE INFERENCE (existing behavior)
-# ============================================================
-def infer_990_revenue_line(cat_1023: str, amt: float) -> str:
-    code = get_1023_code(cat_1023)
-    if amt <= 0:
-        return ""
-    if code == "2":
-        return "1b - Membership dues"
-    if code == "3":
-        return "3 - Investment income (dividends, interest, and other similar amounts)"
-    if code == "1":
-        return "1f - All other contributions, gifts, grants, and similar amounts"
-    if code == "9":
-        return "2 - Program service revenue"
-    if code == "7":
-        return "11 - All other revenue"
-    return ""
-
-def infer_990_expense_line(cat_1023: str, label_990: str, amt: float) -> str:
-    if amt >= 0:
-        return ""
-    code = get_1023_code(cat_1023)
-    label_990 = (label_990 or "").strip()
-
-    # Professional fees breakdown
-    if code == "22":
-        if label_990 == PF_LEGAL:
-            return FORM990_EXPENSE_OPTIONS["11b"]
-        if label_990 == PF_ACCT:
-            return FORM990_EXPENSE_OPTIONS["11c"]
-        if label_990 == PF_MKT:
-            return FORM990_EXPENSE_OPTIONS["12"]
-        if label_990 == PF_IT:
-            return FORM990_EXPENSE_OPTIONS["14"]
-        return FORM990_EXPENSE_OPTIONS["11g"]
-
-    # Interest expense
-    if code == "19":
-        return FORM990_EXPENSE_OPTIONS["20"]
-
-    # Member benefits / events often align to meetings
-    if code == "16":
-        return FORM990_EXPENSE_OPTIONS["19"]
-
-    # Label-driven
-    if label_990 == "Travel":
-        return FORM990_EXPENSE_OPTIONS["17"]
-    if label_990 == "Conference/Meeting":
-        return FORM990_EXPENSE_OPTIONS["19"]
-
-    # Fundraising expenses -> Other expenses (functional fundraising handled separately)
-    if code == "14":
-        return FORM990_EXPENSE_OPTIONS["24"]
-
-    # Default other
-    if code == "23":
-        return FORM990_EXPENSE_OPTIONS["24"]
-
-    return ""
-
-# ============================================================
-# NEW: 990 FUNCTIONAL EXPENSE INFERENCE (Part IX columns)
-# infer_990_functional(row) -> (functional, needs_split, prog_pct, mg_pct, fund_pct)
-# ============================================================
-def infer_990_functional(row: pd.Series) -> tuple[str, bool, float, float, float]:
-    amt = float(row.get("Amount", 0) or 0)
-    if amt >= 0:
-        return "", False, float("nan"), float("nan"), float("nan")
-
-    cat_1023 = str(row.get("IRS Category (1023)", "") or "")
-    code_1023 = get_1023_code(cat_1023)
-
-    preset = str(row.get("Itemization Preset", "") or "")
-    common_label = str(row.get("Itemization Label (Common)", "") or "")
-    label_990 = str(row.get("Itemization Label (990)", "") or "")
-    combined_label = f"{preset} {common_label} {label_990}".lower()
-
-    exp_line = str(row.get("Form 990 Expense Line", "") or "")
-    exp_code = get_990_exp_code(exp_line)
-
-    event_present = has_event_fields(row)
-
-    # 1) Fundraising
-    if code_1023 == "14" or ("fundraising event" in combined_label):
-        return FUNC_FUND, False, 0.0, 0.0, 100.0
-
-    # 2) M&G high confidence: legal/accounting/IT/office/insurance/interest/bank fees (mapped to 24)
-    if exp_code in ["11b", "11c", "14", "13", "23", "20"]:
-        return FUNC_MG, False, 0.0, 100.0, 0.0
-    # bank fees - either explicit label/preset or "24" with bank fee label
-    if ("bank fees" in combined_label) or (exp_code == "24" and "bank" in combined_label):
-        return FUNC_MG, False, 0.0, 100.0, 0.0
-
-    # 3) Program service: member/event disbursements or event fields
-    if code_1023 == "16" or event_present:
-        return FUNC_PROGRAM, False, 100.0, 0.0, 0.0
-
-    # 4) Travel / Conference/Meeting with special logic
-    if ("travel" in combined_label) or ("conference/meeting" in combined_label) or ("conference" in combined_label):
-        # fundraising keywords
-        if any(k in combined_label for k in ["gala", "5/10k", "5k", "10k", "sponsor", "fundrais"]):
-            return FUNC_FUND, False, 0.0, 0.0, 100.0
-        # program if clearly event-related
-        if event_present:
-            return FUNC_PROGRAM, False, 100.0, 0.0, 0.0
-        # otherwise: split suggested
-        return FUNC_MG, True, 50.0, 50.0, 0.0
-
-    # 5) Default: M&G. If no 990 expense line, flag further investigation.
-    return FUNC_MG, False, 0.0, 100.0, 0.0
 
 
 # ============================================================
@@ -484,6 +339,7 @@ if "Description" in df.columns:
 st.subheader("Raw data preview")
 st.dataframe(df.head())
 
+# Required columns
 required_cols = ["Description", "Amount"]
 missing = [c for c in required_cols if c not in df.columns]
 if missing:
@@ -494,8 +350,7 @@ if "Date" not in df.columns:
     df["Date"] = ""
 
 # ============================================================
-# Ensure columns exist (COMMON + 1023 + 990 + NEW functional)
-# Do not remove or rename any existing columns.
+# Ensure columns exist (COMMON + 1023 + 990)
 # ============================================================
 ensure_cols = [
     # Common
@@ -514,16 +369,10 @@ ensure_cols = [
     "Form 990 Revenue Line",
     "Form 990 Expense Line",
     "Itemization Label (990)",
-    # NEW functional columns
-    "Form 990 Functional Column",
-    "Functional Program %",
-    "Functional M&G %",
-    "Functional Fundraising %",
-    "Needs Functional Split",
 ]
 for c in ensure_cols:
     if c not in df.columns:
-        if c in ["Needs Further Investigation", "Potential Sponsorship", "Needs Functional Split"]:
+        if c in ["Needs Further Investigation", "Potential Sponsorship"]:
             df[c] = False
         else:
             df[c] = ""
@@ -571,8 +420,67 @@ df.loc[df["Itemization Label (1023)"] == "", "Itemization Label (1023)"] = df["I
 df.loc[df["Itemization Label (990)"] == "", "Itemization Label (990)"] = df["Itemization Label (Common)"]
 
 # ============================================================
-# 990 AUTO-INFERENCE (keep existing behavior)
+# 990 AUTO-INFERENCE (conservative; treasurer can override)
 # ============================================================
+def infer_990_revenue_line(cat_1023: str, amt: float) -> str:
+    code = str(cat_1023).split(" ", 1)[0] if cat_1023 else ""
+    if amt <= 0:
+        return ""
+    if code == "2":
+        return "1b - Membership dues"
+    if code == "3":
+        return "3 - Investment income (dividends, interest, and other similar amounts)"
+    if code == "1":
+        return "1f - All other contributions, gifts, grants, and similar amounts"
+    if code == "9":
+        return "2 - Program service revenue"
+    if code == "7":
+        return "11 - All other revenue"
+    return ""
+
+def infer_990_expense_line(cat_1023: str, label_990: str, amt: float) -> str:
+    if amt >= 0:
+        return ""
+    code = str(cat_1023).split(" ", 1)[0] if cat_1023 else ""
+    label_990 = (label_990 or "").strip()
+
+    # Professional fees breakdown
+    if code == "22":
+        if label_990 == PF_LEGAL:
+            return FORM990_EXPENSE_OPTIONS["11b"]
+        if label_990 == PF_ACCT:
+            return FORM990_EXPENSE_OPTIONS["11c"]
+        if label_990 == PF_MKT:
+            return FORM990_EXPENSE_OPTIONS["12"]
+        if label_990 == PF_IT:
+            return FORM990_EXPENSE_OPTIONS["14"]
+        return FORM990_EXPENSE_OPTIONS["11g"]
+
+    # Interest expense
+    if code == "19":
+        return FORM990_EXPENSE_OPTIONS["20"]
+
+    # Member benefits / events often align to meetings
+    if code == "16":
+        return FORM990_EXPENSE_OPTIONS["19"]
+
+    # Label-driven
+    if label_990 == "Travel":
+        return FORM990_EXPENSE_OPTIONS["17"]
+    if label_990 == "Conference/Meeting":
+        return FORM990_EXPENSE_OPTIONS["19"]
+
+    # Fundraising expenses -> Other expenses (functional fundraising is handled at year-end)
+    if code == "14":
+        return FORM990_EXPENSE_OPTIONS["24"]
+
+    # Default other
+    if code == "23":
+        return FORM990_EXPENSE_OPTIONS["24"]
+
+    return ""
+
+# Auto-fill 990 lines if blank
 df.loc[df["Form 990 Revenue Line"] == "", "Form 990 Revenue Line"] = [
     infer_990_revenue_line(c, a) for c, a in zip(df["IRS Category (1023)"], df["Amount"])
 ]
@@ -580,87 +488,11 @@ df.loc[df["Form 990 Expense Line"] == "", "Form 990 Expense Line"] = [
     infer_990_expense_line(c, l, a) for c, l, a in zip(df["IRS Category (1023)"], df["Itemization Label (990)"], df["Amount"])
 ]
 
-# ============================================================
-# NEW: 990 FUNCTIONAL DEFAULTS (apply to withdrawals only)
-# Behavior:
-# - Deposits: leave blanks
-# - Withdrawals: infer functional + needs split + pct defaults
-# ============================================================
-withdraw_mask_all = df["Amount"] < 0
-
-# Ensure numeric percent fields (may be strings from prior exports)
-def to_float_or_nan(x):
-    if x == "" or pd.isna(x):
-        return float("nan")
-    try:
-        return float(x)
-    except Exception:
-        return float("nan")
-
-df["Functional Program %"] = df["Functional Program %"].apply(to_float_or_nan)
-df["Functional M&G %"] = df["Functional M&G %"].apply(to_float_or_nan)
-df["Functional Fundraising %"] = df["Functional Fundraising %"].apply(to_float_or_nan)
-
-# Only fill if blank functional on withdrawals
-need_func_fill = withdraw_mask_all & (df["Form 990 Functional Column"].astype(str).str.strip() == "")
-if need_func_fill.any():
-    inferred = df.loc[need_func_fill].apply(infer_990_functional, axis=1, result_type="expand")
-    inferred.columns = ["_func", "_needs_split", "_p_prog", "_p_mg", "_p_fund"]
-
-    df.loc[need_func_fill, "Form 990 Functional Column"] = inferred["_func"].values
-    df.loc[need_func_fill, "Needs Functional Split"] = inferred["_needs_split"].fillna(False).astype(bool).values
-    df.loc[need_func_fill, "Functional Program %"] = inferred["_p_prog"].values
-    df.loc[need_func_fill, "Functional M&G %"] = inferred["_p_mg"].values
-    df.loc[need_func_fill, "Functional Fundraising %"] = inferred["_p_fund"].values
-
-# If withdrawals have no 990 expense line, flag further investigation (per requirement)
-missing_990_exp = withdraw_mask_all & (df["Form 990 Expense Line"].astype(str).str.strip() == "")
-df.loc[missing_990_exp, "Needs Further Investigation"] = True
-
-# If withdrawal and not split, enforce 100% based on functional column
-def enforce_non_split_percentages(row: pd.Series) -> pd.Series:
-    if float(row.get("Amount", 0) or 0) >= 0:
-        # deposits: blank out
-        row["Form 990 Functional Column"] = ""
-        row["Needs Functional Split"] = False
-        row["Functional Program %"] = float("nan")
-        row["Functional M&G %"] = float("nan")
-        row["Functional Fundraising %"] = float("nan")
-        return row
-
-    needs_split = bool(row.get("Needs Functional Split", False))
-    if needs_split:
-        # leave as-is; validated later
-        return row
-
-    func = str(row.get("Form 990 Functional Column", "") or "").strip()
-    if func == FUNC_PROGRAM:
-        row["Functional Program %"] = 100.0
-        row["Functional M&G %"] = 0.0
-        row["Functional Fundraising %"] = 0.0
-    elif func == FUNC_MG:
-        row["Functional Program %"] = 0.0
-        row["Functional M&G %"] = 100.0
-        row["Functional Fundraising %"] = 0.0
-    elif func == FUNC_FUND:
-        row["Functional Program %"] = 0.0
-        row["Functional M&G %"] = 0.0
-        row["Functional Fundraising %"] = 100.0
-    else:
-        # default to M&G if empty
-        row["Form 990 Functional Column"] = FUNC_MG
-        row["Functional Program %"] = 0.0
-        row["Functional M&G %"] = 100.0
-        row["Functional Fundraising %"] = 0.0
-    return row
-
-df = df.apply(enforce_non_split_percentages, axis=1)
-
 st.subheader("Categorized transactions (initial pass)")
 st.dataframe(df.head(50))
 
 # ============================================================
-# MANUAL REVIEW FLAGS (keep existing workflow)
+# MANUAL REVIEW FLAGS
 # ============================================================
 df["_Needs Review"] = result["_needs_review"].copy()
 df["_Needs Review"] = df["_Needs Review"] | df["IRS Category (1023)"].str.startswith(("7 ", "9 ", "14 ", "15 ", "16 ", "23 "))
@@ -687,18 +519,20 @@ if not review_df.empty:
     st.markdown("""
 This section is designed so manual items are reconciled in a standardized way that supports **both**:
 - **IRS Form 1023 / 990-EZ** (FAOA category system), and
-- **IRS Form 990** (year-end tax lines + functional expense columns B/C/D).
+- **IRS Form 990** (year-end tax lines).
 
 Fill out the sections below **in order**.
 """)
 
+    # ---------------------------
+    # HOW TO EDIT (global)
+    # ---------------------------
     st.markdown("""
 **How to edit:**
 - Click once in a cell to edit it (dropdowns appear for dropdown columns).
 - Prefer **Itemization Preset** for standardized labels.
 - If you need a custom label, type into **Itemization Label (Common)** (free text).
 - The 990 Revenue/Expense Lines are year-end tax tags. Use them if the auto-fill is missing or clearly wrong.
-- The 990 **Functional Column** is for Part IX (Program vs M&G vs Fundraising). Most rows will be auto-filled.
 - Use **Needs Further Investigation** when something can’t be tied to a known FAOA activity/purpose.
 """)
 
@@ -707,7 +541,7 @@ Fill out the sections below **in order**.
     # 1) COMMON
     section_header("1) COMMON (applies to BOTH 1023 and 990) — fill this first", "#e8f0fe")
     st.markdown("""
-Use this for standardized labeling and context:
+**Use this for standardized labeling and context:**
 - **Itemization Preset** (recommended) OR **Itemization Label (Common)** (free text)
 - **Sponsor Name** for sponsorships/donations
 - For member/event items: **Member/Event Label**, **Event Location**, **Event Purpose**
@@ -783,126 +617,45 @@ Use this only if something needs to be corrected for **1023/990-EZ** reporting:
     )
     df.update(edited_1023)
 
-    # 3) FORM 990 (split deposits vs withdrawals so functional only appears for withdrawals)
-    section_header("3) IRS FORM 990 (year-end tax lines + functional expense columns)", "#fff4e5")
+    # 3) FORM 990
+    section_header("3) IRS FORM 990 (year-end tax line tagging)", "#fff4e5")
+    st.markdown("""
+Use this to ensure clean year-end **Form 990** reporting:
+- Deposits: set **Form 990 Revenue Line**
+- Withdrawals: set **Form 990 Expense Line**
+- Adjust **Itemization Label (990)** only if it must differ from the common label
+""")
 
-    review_subset = df.loc[review_df.index].copy()
-    review_deposits = review_subset[review_subset["Amount"] > 0].copy()
-    review_withdrawals = review_subset[review_subset["Amount"] < 0].copy()
+    f990_cols = ["_RowID", "Date", "Description", "Amount", "Form 990 Revenue Line", "Form 990 Expense Line", "Itemization Label (990)"]
+    f990_view = df.loc[review_df.index, [c for c in f990_cols if c in df.columns]].copy()
 
-    if not review_deposits.empty:
-        st.markdown("### 3A) Form 990 – Deposits (Revenue)")
-        f990_rev_cols = ["_RowID", "Date", "Description", "Amount", "Form 990 Revenue Line", "Itemization Label (990)"]
-        f990_rev_view = df.loc[review_deposits.index, [c for c in f990_rev_cols if c in df.columns]].copy()
-
-        edited_990_rev = st.data_editor(
-            f990_rev_view,
-            column_config={
-                "Form 990 Revenue Line": st.column_config.SelectboxColumn(
-                    "Form 990 Revenue Line",
-                    options=FORM990_REVENUE_OPTIONS,
-                    help="Year-end revenue line tag. Leave blank if not applicable.",
-                ),
-                "Itemization Label (990)": st.column_config.TextColumn(
-                    "Itemization Label (990)",
-                    help="Defaults from common label. Change only if needed.",
-                ),
-            },
-            use_container_width=True,
-            num_rows="fixed",
-            key="f990_rev_editor",
-        )
-        df.update(edited_990_rev)
-
-    if not review_withdrawals.empty:
-        st.markdown("### 3B) Form 990 – Withdrawals (Expenses + Functional Columns B/C/D)")
-        f990_exp_cols = [
-            "_RowID", "Date", "Description", "Amount",
-            "Form 990 Expense Line",
-            "Form 990 Functional Column",
-            "Needs Functional Split",
-            "Functional Program %",
-            "Functional M&G %",
-            "Functional Fundraising %",
-            "Itemization Label (990)",
-        ]
-        f990_exp_view = df.loc[review_withdrawals.index, [c for c in f990_exp_cols if c in df.columns]].copy()
-
-        edited_990_exp = st.data_editor(
-            f990_exp_view,
-            column_config={
-                "Form 990 Expense Line": st.column_config.SelectboxColumn(
-                    "Form 990 Expense Line",
-                    options=[""] + FORM990_EXPENSE_LIST,
-                    help="Year-end expense line tag. Auto-filled when safe; override if wrong.",
-                ),
-                "Form 990 Functional Column": st.column_config.SelectboxColumn(
-                    "Form 990 Functional Column",
-                    options=[FUNC_PROGRAM, FUNC_MG, FUNC_FUND],
-                    help="Part IX functional classification (Program vs M&G vs Fundraising).",
-                ),
-                "Needs Functional Split": st.column_config.CheckboxColumn(
-                    "Needs Functional Split",
-                    help="Check if the expense must be split across functional columns.",
-                ),
-                "Functional Program %": st.column_config.NumberColumn(
-                    "Functional Program %",
-                    help="Only used if Needs Functional Split is checked. Must sum to 100 with the other % fields.",
-                    min_value=0.0,
-                    max_value=100.0,
-                    step=1.0,
-                ),
-                "Functional M&G %": st.column_config.NumberColumn(
-                    "Functional M&G %",
-                    help="Only used if Needs Functional Split is checked. Must sum to 100 with the other % fields.",
-                    min_value=0.0,
-                    max_value=100.0,
-                    step=1.0,
-                ),
-                "Functional Fundraising %": st.column_config.NumberColumn(
-                    "Functional Fundraising %",
-                    help="Only used if Needs Functional Split is checked. Must sum to 100 with the other % fields.",
-                    min_value=0.0,
-                    max_value=100.0,
-                    step=1.0,
-                ),
-                "Itemization Label (990)": st.column_config.TextColumn(
-                    "Itemization Label (990)",
-                    help="Defaults from common label. Change only if needed.",
-                ),
-            },
-            use_container_width=True,
-            num_rows="fixed",
-            key="f990_exp_editor",
-        )
-        df.update(edited_990_exp)
+    edited_990 = st.data_editor(
+        f990_view,
+        column_config={
+            "Form 990 Revenue Line": st.column_config.SelectboxColumn(
+                "Form 990 Revenue Line",
+                options=FORM990_REVENUE_OPTIONS,
+                help="Year-end revenue line tag. Leave blank if not applicable.",
+            ),
+            "Form 990 Expense Line": st.column_config.SelectboxColumn(
+                "Form 990 Expense Line",
+                options=[""] + FORM990_EXPENSE_LIST,
+                help="Year-end expense line tag. Auto-filled when safe; override if wrong.",
+            ),
+            "Itemization Label (990)": st.column_config.TextColumn(
+                "Itemization Label (990)",
+                help="Defaults from common label. Change only if needed.",
+            ),
+        },
+        use_container_width=True,
+        num_rows="fixed",
+        key="f990_editor",
+    )
+    df.update(edited_990)
 
 # ============================================================
-# POST-EDIT ENFORCEMENT + VALIDATION (prevent download if bad split)
+# FINAL TABLE
 # ============================================================
-# Re-enforce deposit blanking and non-split 100%s
-df = df.apply(enforce_non_split_percentages, axis=1)
-
-# Validate splits sum to 100 for withdrawals where Needs Functional Split is True
-split_mask = (df["Amount"] < 0) & (df["Needs Functional Split"] == True)
-if split_mask.any():
-    # Coerce percent columns to floats; treat blanks as 0 for sum check
-    prog = pd.to_numeric(df.loc[split_mask, "Functional Program %"], errors="coerce").fillna(0.0)
-    mg = pd.to_numeric(df.loc[split_mask, "Functional M&G %"], errors="coerce").fillna(0.0)
-    fund = pd.to_numeric(df.loc[split_mask, "Functional Fundraising %"], errors="coerce").fillna(0.0)
-    sums = prog + mg + fund
-    bad = (sums.round(6) != 100.0)
-    if bad.any():
-        bad_rows = df.loc[split_mask].loc[bad, ["Date", "Description", "Amount", "Functional Program %", "Functional M&G %", "Functional Fundraising %"]].copy()
-        st.error("Functional split percentages must sum to 100 for every row where Needs Functional Split is checked. Fix the rows below before downloading.")
-        st.dataframe(bad_rows)
-        BLOCK_DOWNLOADS = True
-    else:
-        BLOCK_DOWNLOADS = False
-else:
-    BLOCK_DOWNLOADS = False
-
-# After manual edits, we no longer expose internal review flag
 df = df.drop(columns=["_Needs Review"], errors="ignore")
 
 st.subheader("Final categorized transactions")
@@ -948,32 +701,6 @@ st.subheader("Form 990 expense summary (year-end)")
 st.dataframe(exp_990)
 
 # ============================================================
-# NEW: Monthly summary table for functional expenses
-# group withdrawals by (Expense Line, Functional Column) and show totals (absolute)
-# plus totals by functional column (absolute)
-# ============================================================
-st.subheader("Form 990 functional expense summary (monthly; absolute values)")
-
-exp_func = df[df["Amount"] < 0].copy()
-exp_func["AbsAmount"] = exp_func["Amount"].abs()
-
-by_line_func = (
-    exp_func.groupby(["Form 990 Expense Line", "Form 990 Functional Column"])["AbsAmount"]
-    .sum()
-    .reset_index()
-    .sort_values(["Form 990 Expense Line", "Form 990 Functional Column"])
-)
-st.dataframe(by_line_func)
-
-totals_by_func = (
-    exp_func.groupby("Form 990 Functional Column")["AbsAmount"]
-    .sum()
-    .reset_index()
-    .sort_values("Form 990 Functional Column")
-)
-st.dataframe(totals_by_func)
-
-# ============================================================
 # EXPORTS
 # ============================================================
 def build_monthly_activity_csv(df: pd.DataFrame) -> bytes:
@@ -1004,12 +731,6 @@ def build_monthly_activity_csv(df: pd.DataFrame) -> bytes:
         "Form 990 Revenue Line",
         "Form 990 Expense Line",
         "Itemization Label (990)",
-        # NEW functional fields (append only)
-        "Form 990 Functional Column",
-        "Functional Program %",
-        "Functional M&G %",
-        "Functional Fundraising %",
-        "Needs Functional Split",
     ]
     for c in cols:
         if c not in out.columns:
@@ -1025,7 +746,6 @@ def build_text_report(
     year_val: int,
     rev_990: pd.DataFrame,
     exp_990: pd.DataFrame,
-    totals_by_func: pd.DataFrame,
 ) -> bytes:
     out = io.StringIO()
     out.write(f"{month_name} {year_val} Foreign Area Officer Association Financial Report\n")
@@ -1053,40 +773,15 @@ def build_text_report(
             out.write(f"  {r['Form 990 Expense Line']}: {float(r['Amount_Positive']):,.2f}\n")
     out.write("\n")
 
-    out.write("FORM 990 FUNCTIONAL EXPENSE TOTALS (Monthly; absolute values)\n")
-    if totals_by_func.empty:
-        out.write("  (No functional expense totals this period.)\n")
-    else:
-        for _, r in totals_by_func.iterrows():
-            out.write(f"  {r['Form 990 Functional Column']}: {float(r['AbsAmount']):,.2f}\n")
-    out.write("\n")
-
     out.write("End of report.\n")
     return out.getvalue().encode("utf-8")
 
 
 monthly_report_csv = build_monthly_activity_csv(df)
-
-# Build a text report that includes functional totals
-text_report = build_text_report(
-    df=df,
-    summary_1023=summary_1023,
-    month_name=month_name,
-    year_val=int(year),
-    rev_990=rev_990,
-    exp_990=exp_990,
-    totals_by_func=totals_by_func.rename(columns={"AbsAmount": "AbsAmount"}) if not totals_by_func.empty else totals_by_func,
-)
-
-# ============================================================
-# DOWNLOADS (blocked if functional splits invalid)
-# ============================================================
-if BLOCK_DOWNLOADS:
-    st.warning("Downloads are disabled until functional split percentages are corrected.")
-    st.stop()
+text_report = build_text_report(df, summary_1023, month_name, int(year), rev_990, exp_990)
 
 st.download_button(
-    label="Download Monthly Report CSV (includes 1023 + 990 + 990 Functional columns)",
+    label="Download Monthly Report CSV (includes 1023 + 990 columns)",
     data=monthly_report_csv,
     file_name=f"FAOA_Monthly_Financial_Activity_Report_{int(year)}_{month_number:02d}.csv",
     mime="text/csv",
@@ -1099,4 +794,4 @@ st.download_button(
     mime="text/plain",
 )
 
-st.success("Done. Reconcile the flagged lines (including any functional splits), then download the monthly report.")
+st.success("Done. Reconcile the flagged lines using the three sections above, then download the monthly report.")
