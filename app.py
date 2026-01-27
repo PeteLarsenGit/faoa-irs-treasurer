@@ -84,7 +84,7 @@ year = st.number_input(
     "Report year",
     min_value=2000,
     max_value=2100,
-    value=2024,
+    value=2026,
     step=1,
     help="Enter the calendar year for this statement (e.g., 2026).",
 )
@@ -112,8 +112,7 @@ CATEGORY_LABELS = {
 REVENUE_CODES = {"1", "2", "3", "4", "6", "7", "9"}
 EXPENSE_CODES = {"14", "15", "16", "18", "19", "22", "23"}
 
-# Threshold to treat a non-membership deposit as a likely sponsorship
-LARGE_SPONSOR_THRESHOLD = 500.0  # adjust if you want a different cutoff
+LARGE_SPONSOR_THRESHOLD = 500.0
 
 # -----------------------------
 # PROFESSIONAL FEES SUBCATEGORIES (Itemization Labels)
@@ -127,37 +126,37 @@ PF_SERV = "Professional Fees (Services)"
 # -----------------------------
 # KEYWORD SETS
 # -----------------------------
-# IT Services (SaaS, hosting, platforms, subscriptions)
+# IMPORTANT: All IT/SaaS/platform items MUST be lumped together as PF_IT and auto-categorized as Category 22.
 PROFESSIONAL_FEES_IT_KEYWORDS = [
+    # Website / hosting / domains
+    "squarespace", "squaresp", "httpssquaresp", "sqsp", "sqsp*",
+    "networksolutio", "network solutions",
+    # Membership / portals / databases / productivity
+    "wild apricot", "wildapricot",
     "airtable.com", "airtable",
     "g suite", "gsuite", "google workspace", "google*gsuite",
-    "wild apricot", "wildapricot",
-    "squarespace", "squaresp", "httpssquaresp", "sqsp", "sqsp*",
+    # Email / distribution / marketing platforms treated as IT tools for FAOA operations
     "convertkit", "kit.com", "httpskit.com",
-    "networksolutio", "network solutions",
-    "apple.com",
-    # payment platforms / processors used as services/tools
+    # Payment platforms used as tools (treated as IT services for operational lumping)
     "authnet gateway", "authnet",
     "stripe", "cardconnect",
+    # Misc platform charges
+    "apple.com",
 ]
 
-# Accounting Fees
 PROFESSIONAL_FEES_ACCT_KEYWORDS = [
     "cpa", "accounting", "bookkeeping", "tax prep", "tax preparation", "quickbooks",
 ]
 
-# Legal Fees
 PROFESSIONAL_FEES_LEGAL_KEYWORDS = [
     "cooley", "legal", "attorney", "law firm", "counsel",
 ]
 
-# Marketing / Advertising
 PROFESSIONAL_FEES_MKT_KEYWORDS = [
-    "advertis", "marketing", "promo", "promotion", "facebook ads", "google ads", "linkedin",
-    "mailchimp", "constant contact",
+    "advertis", "marketing", "promotion", "promo", "facebook ads", "google ads", "linkedin ads",
+    "adwords", "sponsored post",
 ]
 
-# Services (non-IT consulting / contractors)
 PROFESSIONAL_FEES_SERVICES_KEYWORDS = [
     "consulting", "consultant", "contractor", "upwork",
 ]
@@ -168,6 +167,9 @@ PROFESSIONAL_FEES_SERVICES_KEYWORDS = [
 def classify_row(row: pd.Series) -> tuple[str, bool, bool, str]:
     """
     Return (IRS category label, needs_review, potential_sponsorship, itemization_label_suggestion)
+
+    Hard rule:
+    - All IT/SaaS/platform-related items -> Category 22 + Itemization Label = PF_IT + NOT flagged for review.
     """
     desc = str(row.get("Description", "")).lower()
     amount_raw = row.get("Amount", 0)
@@ -192,25 +194,20 @@ def classify_row(row: pd.Series) -> tuple[str, bool, bool, str]:
     # -----------------
     # REVENUE RULES
     # -----------------
-
-    # Membership via Affinipay
     if "affinipay" in desc and amount > 0:
         return CATEGORY_LABELS["2"], False, False, ""
 
-    # Stripe transfers – journal vs membership (cutoff = $9)
     if "stripe transfer" in desc and amount > 0:
         if abs(amount) < 9:
             return CATEGORY_LABELS["9"], False, False, "Journal subscriptions"
         else:
             return CATEGORY_LABELS["2"], False, False, ""
 
-    # Corporate sponsorships / donations (explicitly identifiable)
     if any(x in desc for x in ["sponsorship", "sponsor", "corp sponsor", "donation", "donor"]):
         return CATEGORY_LABELS["1"], True, True, ""
 
-    # Interest income (NEW: label savings interest explicitly)
+    # Interest income (Category 3) with explicit savings label
     if "interest" in desc and amount > 0:
-        # If your bank includes "savings" in the interest line, label it as Interest on Savings
         if "savings" in desc:
             return CATEGORY_LABELS["3"], False, False, "Interest on Savings"
         return CATEGORY_LABELS["3"], False, False, ""
@@ -219,7 +216,11 @@ def classify_row(row: pd.Series) -> tuple[str, bool, bool, str]:
     # EXPENSE RULES
     # -----------------
 
-    # Professional fees subcategories (Category 22) + auto itemization label
+    # 1) IT/SaaS/platform tools MUST be auto-lumped together
+    if any(k in desc for k in PROFESSIONAL_FEES_IT_KEYWORDS):
+        return CATEGORY_LABELS["22"], False, False, PF_IT
+
+    # 2) Other Professional Fees subcategories
     if any(k in desc for k in PROFESSIONAL_FEES_LEGAL_KEYWORDS):
         return CATEGORY_LABELS["22"], False, False, PF_LEGAL
 
@@ -232,9 +233,6 @@ def classify_row(row: pd.Series) -> tuple[str, bool, bool, str]:
     if any(k in desc for k in PROFESSIONAL_FEES_SERVICES_KEYWORDS):
         return CATEGORY_LABELS["22"], False, False, PF_SERV
 
-    if any(k in desc for k in PROFESSIONAL_FEES_IT_KEYWORDS):
-        return CATEGORY_LABELS["22"], False, False, PF_IT
-
     # Awards donated to PME (Maxter Group, Awards Recognition)
     if any(x in desc for x in ["awards recognition", "maxter group"]):
         return CATEGORY_LABELS["15"], False, False, ""
@@ -246,9 +244,9 @@ def classify_row(row: pd.Series) -> tuple[str, bool, bool, str]:
     ]):
         return CATEGORY_LABELS["16"], True, False, ""
 
-    # Payment processor / merchant fees (non-authnet/affinipay/stripe which are treated above)
+    # Payment processor / merchant fees (true fees, not platforms)
     if any(x in desc for x in ["bkcrd fees", "merchant fee", "processing fee"]):
-        return CATEGORY_LABELS["23"], False, False, ""
+        return CATEGORY_LABELS["23"], False, False, "Bank/merchant fees"
 
     # Interest expense
     if "interest" in desc and amount < 0:
@@ -259,7 +257,6 @@ def classify_row(row: pd.Series) -> tuple[str, bool, bool, str]:
     # -----------------
     if amount > 0:
         if amount >= LARGE_SPONSOR_THRESHOLD:
-            potential_sponsorship = True
             return CATEGORY_LABELS["1"], True, True, ""
         return CATEGORY_LABELS["7"], True, False, ""
     else:
@@ -269,15 +266,12 @@ def classify_row(row: pd.Series) -> tuple[str, bool, bool, str]:
 # -----------------------------
 # FILE UPLOAD
 # -----------------------------
-uploaded_file = st.file_uploader(
-    "Upload a bank statement (CSV or Excel)", type=["csv", "xlsx"]
-)
+uploaded_file = st.file_uploader("Upload a bank statement (CSV or Excel)", type=["csv", "xlsx"])
 
 if uploaded_file is None:
     st.info("Upload a bank statement file to begin.")
     st.stop()
 
-# Read the file into a DataFrame
 try:
     if uploaded_file.name.lower().endswith(".csv"):
         df = pd.read_csv(uploaded_file)
@@ -295,12 +289,8 @@ if "Description" in df.columns:
 st.subheader("Raw data preview")
 st.dataframe(df.head())
 
-# -----------------------------
-# BASIC COLUMN CHECK
-# -----------------------------
 required_cols = ["Description", "Amount"]
 missing = [c for c in required_cols if c not in df.columns]
-
 if missing:
     st.error(
         f"Missing required columns: {missing}. "
@@ -308,11 +298,9 @@ if missing:
     )
     st.stop()
 
-# Ensure Date column exists for exports
 if "Date" not in df.columns:
     df["Date"] = ""
 
-# Ensure helper columns exist
 for col in [
     "Member/Event Label",
     "Event Location",
@@ -322,59 +310,39 @@ for col in [
     "Needs Further Investigation",
 ]:
     if col not in df.columns:
-        if col == "Needs Further Investigation":
-            df[col] = False
-        else:
-            df[col] = ""
+        df[col] = False if col == "Needs Further Investigation" else ""
 
-# Attach Month / Year to every row
 df["Month"] = month_number
 df["Year"] = int(year)
 
-# -----------------------------
 # APPLY CLASSIFICATION
-# -----------------------------
 result = df.apply(classify_row, axis=1, result_type="expand")
 result.columns = ["IRS Category", "Needs Review", "Potential Sponsorship", "Itemization Suggestion"]
 df[["IRS Category", "Needs Review", "Potential Sponsorship", "Itemization Suggestion"]] = result
 
-# Drop ignored rows
 df = df[df["IRS Category"] != "IGNORE"]
 
 # Auto-fill Itemization Label if blank and suggestion exists
 blank_itemization = (df["Itemization Label"] == "") & (df["Itemization Suggestion"] != "")
 df.loc[blank_itemization, "Itemization Label"] = df.loc[blank_itemization, "Itemization Suggestion"]
 
-# -----------------------------
-# STRIPE < $9 → JOURNAL SUBSCRIPTIONS (AUTO)
-# -----------------------------
+# Stripe < $9 -> Journal subscriptions
 amount_series = pd.to_numeric(df["Amount"], errors="coerce").fillna(0.0)
 journal_mask = (
     df["Description"].str.lower().str.contains("stripe transfer", na=False)
     & (amount_series > 0)
     & (amount_series.abs() < 9)
 )
-
 df.loc[journal_mask, "IRS Category"] = CATEGORY_LABELS["9"]
 df.loc[journal_mask & (df["Itemization Label"] == ""), "Itemization Label"] = "Journal subscriptions"
 
-# -----------------------------
-# CONTINUE PIPELINE
-# -----------------------------
 st.subheader("Categorized transactions (initial pass)")
 st.dataframe(df.head(50))
 
-# Force review for categories that require itemization:
-df["Needs Review"] = df["Needs Review"] | df["IRS Category"].str.startswith(
-    ("7 ", "9 ", "15 ", "16 ", "23 ")
-)
-
-# Journal subscriptions under $9 are handled automatically
+# Force review for categories that require itemization/manual labeling
+df["Needs Review"] = df["Needs Review"] | df["IRS Category"].str.startswith(("7 ", "9 ", "15 ", "16 ", "23 "))
 df.loc[journal_mask, "Needs Review"] = False
 
-# -----------------------------
-# MANUAL RECONCILIATION SECTION
-# -----------------------------
 review_df = df[df["Needs Review"]]
 
 if not review_df.empty:
@@ -401,14 +369,10 @@ The rows below **must** be reviewed and reconciled:
   - Fill **Event Location** (e.g., `Honolulu, HI`)  
   - Fill **Event Purpose** (e.g., `Networking & professional development`)  
 
-- **Category 22 – PROFESSIONAL FEES (Subcategories):**  
-  Category 22 is automatically assigned, and the tool will auto-fill Itemization Label with one of:  
-  - `{PF_IT}` (SaaS, website/platform tools, hosting, membership/portal tools, email distribution, payment platforms)  
-  - `{PF_ACCT}` (CPA, bookkeeping, tax preparation)  
-  - `{PF_LEGAL}` (attorneys/law firms)  
-  - `{PF_MKT}` (marketing/advertising services)  
-  - `{PF_SERV}` (other paid services/consulting)  
-  You can adjust the Itemization Label if the tool guessed wrong.
+- **Category 22 – PROFESSIONAL FEES (Automatic lumping for IT/SaaS):**  
+  All IT/SaaS/platform operating tools are automatically categorized as **Category 22** and automatically grouped under Itemization Label:  
+  - `{PF_IT}`  
+  You do **not** need to reconcile these unless something looks unusual.
 
 - **Category 23 – OTHER EXPENSES NOT CLASSIFIED ABOVE:**  
   Use **Itemization Label** to describe the type (e.g., `Bank fees`, `Postage`, `Supplies`, `Misc operating expense`).  
@@ -418,7 +382,7 @@ The rows below **must** be reviewed and reconciled:
 - **Potential Sponsorships (large deposits):**  
   Any row with **“Potential Sponsorship = True”** is a large deposit that is **probably a sponsorship**.  
   - Confirm the IRS Category is **1 - Gifts, grants, contributions received** (or adjust if wrong).  
-  - Enter the **Sponsor Name** (e.g., `Boeing`, `Lockheed Martin`) so we can send tax documentation later.
+  - Enter the **Sponsor Name** so FAOA can issue tax acknowledgements later.
 
 **How to edit:**  
 - Click once in the **IRS Category** cell to reveal the dropdown, then choose the correct category.  
@@ -445,9 +409,7 @@ The rows below **must** be reviewed and reconciled:
         "Potential Sponsorship",
     ]
     existing_cols = list(review_df.columns)
-    ordered_cols = [c for c in desired_order if c in existing_cols] + [
-        c for c in existing_cols if c not in desired_order
-    ]
+    ordered_cols = [c for c in desired_order if c in existing_cols] + [c for c in existing_cols if c not in desired_order]
     review_df = review_df[ordered_cols]
 
     review_df = st.data_editor(
@@ -459,8 +421,8 @@ The rows below **must** be reviewed and reconciled:
                 help="Click once in the cell, then choose from the dropdown list.",
             ),
             "Itemization Label": st.column_config.TextColumn(
-                "Itemization Label (used for itemization and Category 22 subcategories)",
-                help="Short standardized label (e.g., 'Journal ads', 'Interest on Savings', 'Professional Fees (Legal Fees)').",
+                "Itemization Label",
+                help="Short standardized label (e.g., 'Journal ads', 'Interest on Savings'). IT/SaaS should remain grouped as 'Professional Fees (IT Services)'.",
             ),
             "Member/Event Label": st.column_config.TextColumn(
                 "Member/Event Label (for Category 16 items)",
@@ -476,7 +438,7 @@ The rows below **must** be reviewed and reconciled:
             ),
             "Sponsor Name": st.column_config.TextColumn(
                 "Sponsor Name (for Category 1 items)",
-                help="Enter the sponsor/donor name for tax documentation, e.g., 'Boeing'.",
+                help="Enter the sponsor/donor name for tax documentation.",
             ),
             "Potential Sponsorship": st.column_config.CheckboxColumn(
                 "Potential Sponsorship",
@@ -495,38 +457,22 @@ The rows below **must** be reviewed and reconciled:
 
     df.update(review_df)
 
-# After manual edits, we no longer care about Needs Review flag in outputs
 df = df.drop(columns=["Needs Review"])
 
 st.subheader("Final categorized transactions")
 st.dataframe(df.head(50))
 
-# -----------------------------
-# SUMMARY BY IRS CATEGORY
-# -----------------------------
-summary = (
-    df.groupby("IRS Category")["Amount"]
-    .sum()
-    .reset_index()
-    .sort_values("IRS Category")
-)
-
+summary = df.groupby("IRS Category")["Amount"].sum().reset_index().sort_values("IRS Category")
 summary["Month"] = month_number
 summary["Year"] = int(year)
 
 st.subheader("Totals by IRS category")
 st.dataframe(summary)
 
-# -----------------------------
-# EXPORTS – MACHINE CSV + TEXT REPORT
-# -----------------------------
 def build_monthly_activity_csv(df: pd.DataFrame) -> bytes:
     out = df.copy()
-
     out["IRS Category Code"] = out["IRS Category"].str.split(" ", n=1).str[0]
-    out["IRS Category Label"] = (
-        out["IRS Category"].str.split(" ", n=1).str[1].str.lstrip("- ").fillna("")
-    )
+    out["IRS Category Label"] = out["IRS Category"].str.split(" ", n=1).str[1].str.lstrip("- ").fillna("")
 
     cols_order = [
         "Year",
@@ -547,25 +493,14 @@ def build_monthly_activity_csv(df: pd.DataFrame) -> bytes:
 
     for c in cols_order:
         if c not in out.columns:
-            if c in ["Amount", "Month", "Year"]:
-                out[c] = 0
-            elif c in ["Potential Sponsorship", "Needs Further Investigation"]:
-                out[c] = False
-            else:
-                out[c] = ""
+            out[c] = 0 if c in ["Amount", "Month", "Year"] else (False if c in ["Potential Sponsorship", "Needs Further Investigation"] else "")
 
     out = out[cols_order]
     return out.to_csv(index=False).encode("utf-8")
 
 
-def build_text_report(
-    df: pd.DataFrame,
-    summary: pd.DataFrame,
-    month_name: str,
-    year_val: int,
-) -> bytes:
+def build_text_report(df: pd.DataFrame, summary: pd.DataFrame, month_name: str, year_val: int) -> bytes:
     out = io.StringIO()
-
     out.write(f"{month_name} {year_val} Foreign Area Officer Association Financial Report\n")
     out.write("Foreign Area Officer Association (FAOA)\n")
     out.write("-" * 72 + "\n\n")
@@ -581,8 +516,7 @@ def build_text_report(
     summary_rows = []
     for _, row in summary.iterrows():
         code, label = split_code_label(row["IRS Category"])
-        amt = float(row["Amount"])
-        summary_rows.append((code, label, amt))
+        summary_rows.append((code, label, float(row["Amount"])))
 
     out.write("REVENUE CATEGORIES\n")
     has_rev = False
@@ -605,66 +539,44 @@ def build_text_report(
     out.write("\n")
 
     out.write("ITEMIZED REVENUE\n")
-    rev_item_mask = (amount_series_local > 0) & (df["Itemization Label"] != "")
-    rev_items = df[rev_item_mask].copy()
-
+    rev_items = df[(amount_series_local > 0) & (df["Itemization Label"] != "")].copy()
     if rev_items.empty:
         out.write("  (No itemized revenue entries.)\n")
     else:
-        grouped = (
-            rev_items.groupby("Itemization Label")["Amount"]
-            .sum()
-            .reset_index()
-            .sort_values("Itemization Label")
-        )
+        grouped = rev_items.groupby("Itemization Label")["Amount"].sum().reset_index().sort_values("Itemization Label")
         for _, r in grouped.iterrows():
             out.write(f"  {r['Itemization Label']}: {float(r['Amount']):,.2f}\n")
 
-    sponsor_mask = (amount_series_local > 0) & (df["Sponsor Name"] != "")
-    sponsor_items = df[sponsor_mask].copy()
+    sponsor_items = df[(amount_series_local > 0) & (df["Sponsor Name"] != "")].copy()
     if not sponsor_items.empty:
         out.write("\n  Sponsorship / Donor Detail:\n")
-        grouped_s = (
-            sponsor_items.groupby("Sponsor Name")["Amount"]
-            .sum()
-            .reset_index()
-            .sort_values("Sponsor Name")
-        )
+        grouped_s = sponsor_items.groupby("Sponsor Name")["Amount"].sum().reset_index().sort_values("Sponsor Name")
         for _, r in grouped_s.iterrows():
             out.write(f"    {r['Sponsor Name']}: {float(r['Amount']):,.2f}\n")
 
     out.write("\n")
 
     out.write("ITEMIZED EXPENSES\n")
-
     cat16 = df[df["IRS Category"].str.startswith("16 ")]
     if not cat16.empty:
         out.write("  Category 16 – Disbursements to/for members (individual events):\n")
         out.write("    Date | Event | Location | Purpose | Amount\n")
         for _, r in cat16.iterrows():
-            date_val = str(r.get("Date", "") or "")
-            evt = str(r.get("Member/Event Label", "") or "")
-            loc = str(r.get("Event Location", "") or "")
-            purp = str(r.get("Event Purpose", "") or "")
-            amt = float(r["Amount"])
-            out.write(f"    {date_val} | {evt} | {loc} | {purp} | {amt:,.2f}\n")
+            out.write(
+                f"    {str(r.get('Date','') or '')} | "
+                f"{str(r.get('Member/Event Label','') or '')} | "
+                f"{str(r.get('Event Location','') or '')} | "
+                f"{str(r.get('Event Purpose','') or '')} | "
+                f"{float(r['Amount']):,.2f}\n"
+            )
         out.write("\n")
 
-    exp_item_mask = (amount_series_local < 0) & (df["Itemization Label"] != "") & (
-        ~df["IRS Category"].str.startswith("16 ")
-    )
-    exp_items = df[exp_item_mask].copy()
-
+    exp_items = df[(amount_series_local < 0) & (df["Itemization Label"] != "") & (~df["IRS Category"].str.startswith("16 "))].copy()
     if exp_items.empty and cat16.empty:
         out.write("  (No itemized expense entries.)\n")
     elif not exp_items.empty:
         out.write("  Consolidated itemization by type (categories 15, 23, etc.):\n")
-        grouped_e = (
-            exp_items.groupby("Itemization Label")["Amount"]
-            .sum()
-            .reset_index()
-            .sort_values("Itemization Label")
-        )
+        grouped_e = exp_items.groupby("Itemization Label")["Amount"].sum().reset_index().sort_values("Itemization Label")
         for _, r in grouped_e.iterrows():
             out.write(f"    {r['Itemization Label']}: {float(r['Amount']):,.2f}\n")
 
@@ -672,26 +584,22 @@ def build_text_report(
 
     nfi_mask = df["Needs Further Investigation"] == True
     nfi_total = df.loc[nfi_mask, "Amount"].sum()
-    nfi_count = nfi_mask.sum()
+    nfi_count = int(nfi_mask.sum())
 
     out.write("NEEDS FURTHER INVESTIGATION (Treasurer Flagged)\n")
     if nfi_count == 0:
         out.write("  (None flagged this period.)\n")
     else:
-        out.write(f"  Count of flagged transactions: {int(nfi_count)}\n")
+        out.write(f"  Count of flagged transactions: {nfi_count}\n")
         out.write(f"  Net total of flagged amounts: {nfi_total:,.2f}\n")
 
-    out.write("\n")
-    out.write("End of report.\n")
-
+    out.write("\nEnd of report.\n")
     return out.getvalue().encode("utf-8")
 
 
-# Build exports
 monthly_report_csv = build_monthly_activity_csv(df)
 text_report = build_text_report(df, summary, month_name, int(year))
 
-# Download buttons
 st.download_button(
     label="Download FAOA Monthly Financial Activity Report (machine-readable CSV)",
     data=monthly_report_csv,
