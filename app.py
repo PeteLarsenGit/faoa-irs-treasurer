@@ -439,31 +439,31 @@ def infer_990_functional_category(
     if any(x in label_990.lower() for x in ["member outreach", "outreach travel", "recruitment"]):
         return "Program"
     
-    # Generic Travel (no context clues) - needs manual review
+    # Generic Travel (no context clues) - default to M&G
     if label_common == "Travel" or label_990 == "Travel":
-        return ""
+        return "M&G"
     if "17 - Travel" in expense_line_990:
-        return ""
+        return "M&G"
 
-    # Conference/Meeting - could be Program or M&G
+    # Conference/Meeting - default to M&G (board/admin meetings more common than program)
     if label_common == "Conference/Meeting" or label_990 == "Conference/Meeting":
-        return ""
+        return "M&G"
     if "19 - Conferences" in expense_line_990:
-        return ""
+        return "M&G"
 
-    # Marketing/Advertising - could be Program (membership) or Fundraising (donor solicitation)
+    # Marketing/Advertising - default to M&G (conservative choice)
     if label_common == PF_MKT or label_990 == PF_MKT:
-        return ""
+        return "M&G"
     if "12 - Advertising" in expense_line_990:
-        return ""
+        return "M&G"
 
-    # Professional Fees (Services) - ambiguous
+    # Professional Fees (Services) - default to M&G (typically admin/contractor work)
     if label_common == PF_SERV or label_990 == PF_SERV:
-        return ""
+        return "M&G"
 
-    # Misc operating / Other expenses with no clear signal
+    # Misc operating / Other expenses - default to M&G
     if "misc" in label_common.lower() or "other" in label_common.lower():
-        return ""
+        return "M&G"
 
     # 1023 Category 23 = Other expenses (catchall) - needs review unless we have a clear label
     if code == "23":
