@@ -162,7 +162,7 @@ ITEMIZATION_PRESETS = [
     "Postage",
     "Supplies",
     "Misc operating expense",
-    # Grants examples (treasurer can customize)
+    # Grants examples
     "Grant – NDU",
     "Scholarship – AFIT",
     "Grant/assistance – other",
@@ -251,13 +251,46 @@ PROFESSIONAL_FEES_MKT_KEYWORDS = ["advertis", "marketing", "promotion", "promo",
 PROFESSIONAL_FEES_SERVICES_KEYWORDS = ["consulting", "consultant", "contractor", "upwork"]
 
 # -----------------------------
+# Helpers: normalize columns, parse Amount robustly
+# -----------------------------
+def normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.copy()
+    df.columns = [str(c).strip() for c in df.columns]
+    col_map = {}
+    for c in df.columns:
+        low = c.lower().strip()
+        if low in ["desc", "description", "transaction description", "details", "memo"]:
+            col_map[c] = "Description"
+        elif low in ["amount", "amt", "transaction amount", "value"]:
+            col_map[c] = "Amount"
+        elif low in ["date", "transaction date", "posted date"]:
+            col_map[c] = "Date"
+    if col_map:
+        df = df.rename(columns=col_map)
+    return df
+
+def coerce_amount(x) -> float:
+    if pd.isna(x):
+        return 0.0
+    s = str(x).strip()
+    if s == "":
+        return 0.0
+    # remove currency/commas/parentheses
+    s = s.replace("$", "").replace(",", "")
+    if s.startswith("(") and s.endswith(")"):
+        s = "-" + s[1:-1]
+    try:
+        return float(s)
+    except Exception:
+        return 0.0
+
+# -----------------------------
 # FORM 990 AUTO-MAPPING (safe rules)
 # -----------------------------
 def auto_form990_expense_line(irs_category: str, item_label: str, desc_lower: str, amount: float) -> str:
     item_label = (item_label or "").strip()
     irs_code = str(irs_category).split(" ", 1)[0] if irs_category else ""
 
-    # Category 22 -> deterministic via item label
     if irs_code == "22":
         if item_label == PF_LEGAL:
             return FORM990_EXPENSE_OPTIONS["11b"]
@@ -269,27 +302,23 @@ def auto_form990_expense_line(irs_category: str, item_label: str, desc_lower: st
             return FORM990_EXPENSE_OPTIONS["14"]
         return FORM990_EXPENSE_OPTIONS["11g"]
 
-    # Interest expense
     if irs_code == "19":
         return FORM990_EXPENSE_OPTIONS["20"]
 
-    # Category 16 -> meetings bucket by default (event-related)
     if irs_code == "16":
         return FORM990_EXPENSE_OPTIONS["19"]
 
-    # Category 23 -> light inference
     if irs_code == "23":
-        if any(k in desc_lower for k in TRAVEL_KEYWORDS) or item_label.startswith("Travel –"):
+        if item_label.startswith("Travel –") or any(k in desc_lower for k in TRAVEL_KEYWORDS):
             return FORM990_EXPENSE_OPTIONS["17"]
-        if any(k in desc_lower for k in MEETING_KEYWORDS) or item_label.startswith("Conference/Meeting –"):
+        if item_label.startswith("Conference/Meeting –") or any(k in desc_lower for k in MEETING_KEYWORDS):
             return FORM990_EXPENSE_OPTIONS["19"]
         if any(k in desc_lower for k in OFFICE_EXP_KEYWORDS):
             return FORM990_EXPENSE_OPTIONS["13"]
         return FORM990_EXPENSE_OPTIONS["24"]
 
-    # Category 14 fundraising expenses: keep as Other expenses line-item for now (functional allocation is handled in year-end prep)
     if irs_code == "14":
-        # Still allow travel/meeting labels to map correctly if they appear under fundraising by mistake
+        # If someone accidentally uses travel/meeting labels under fundraising, still map correctly.
         if item_label.startswith("Travel –"):
             return FORM990_EXPENSE_OPTIONS["17"]
         if item_label.startswith("Conference/Meeting –"):
@@ -303,12 +332,7 @@ def auto_form990_expense_line(irs_category: str, item_label: str, desc_lower: st
 # -----------------------------
 def classify_row(row: pd.Series) -> tuple[str, bool, bool, str]:
     desc = str(row.get("Description", "")).lower()
-    amount_raw = row.get("Amount", 0)
-
-    try:
-        amount = float(amount_raw)
-    except Exception:
-        amount = 0.0
+    amount = coerce_amount(row.get("Amount", 0))
 
     # Ignore balance / non-transaction rows
     if "balance" in desc and not any(kw in desc for kw in ["deposit", "withdrawal", "paid from", "pos debit", "ach"]):
@@ -355,7 +379,7 @@ def classify_row(row: pd.Series) -> tuple[str, bool, bool, str]:
     if any(x in desc for x in ["awards recognition", "maxter group"]):
         return CATEGORY_LABELS["15"], False, False, ""
 
-    # Chapter/member-focused events (usually needs details)
+    # Chapter/member-focused events
     if any(x in desc for x in ["chapter event", "chapter dinner", "chapter lunch", "chapter meeting", "paypal *sam", "paypal sam"]):
         return CATEGORY_LABELS["16"], True, False, ""
 
@@ -375,7 +399,7 @@ def classify_row(row: pd.Series) -> tuple[str, bool, bool, str]:
     return CATEGORY_LABELS["23"], True, False, ""
 
 # -----------------------------
-# FILE UPLOAD
+# FILE UPLOAD + ROBUST INGEST
 # -----------------------------
 uploaded_file = st.file_uploader("Upload a bank statement (CSV or Excel)", type=["csv", "xlsx"])
 if uploaded_file is None:
@@ -386,15 +410,24 @@ try:
     if uploaded_file.name.lower().endswith(".csv"):
         df = pd.read_csv(uploaded_file)
     else:
-        df = pd.read_excel(uploaded_file)
+        # allow sheet selection
+        xls = pd.ExcelFile(uploaded_file)
+        sheet = st.selectbox("Excel sheet", options=xls.sheet_names, index=0)
+        df = pd.read_excel(xls, sheet_name=sheet)
 except Exception as e:
     st.error(f"Could not read file: {e}")
     st.stop()
 
+df = normalize_columns(df)
+
+# If Amount exists, coerce it robustly (handles $, commas, parentheses)
+if "Amount" in df.columns:
+    df["Amount"] = df["Amount"].apply(coerce_amount)
+
 # Clean up obvious junk rows
 if "Description" in df.columns:
     df = df.dropna(subset=["Description"])
-    df = df[~df["Description"].str.contains("balance", case=False, na=False)]
+    df = df[~df["Description"].astype(str).str.contains("balance", case=False, na=False)]
 
 st.subheader("Raw data preview")
 st.dataframe(df.head())
@@ -402,7 +435,10 @@ st.dataframe(df.head())
 required_cols = ["Description", "Amount"]
 missing = [c for c in required_cols if c not in df.columns]
 if missing:
-    st.error(f"Missing required columns: {missing}. Make sure your file has 'Description' and 'Amount'.")
+    st.error(
+        f"Missing required columns: {missing}. "
+        f"Make sure your file has at least 'Description' and 'Amount' columns."
+    )
     st.stop()
 
 if "Date" not in df.columns:
@@ -414,8 +450,8 @@ for col in [
     "Event Location",
     "Event Purpose",
     "Sponsor Name",
-    "Itemization Preset",   # NEW dropdown presets
-    "Itemization Label",    # Free text
+    "Itemization Preset",
+    "Itemization Label",
     "Needs Further Investigation",
     "Form 990 Expense Line",
 ]:
@@ -434,23 +470,21 @@ df[["IRS Category", "Needs Review", "Potential Sponsorship", "Itemization Sugges
 
 df = df[df["IRS Category"] != "IGNORE"]
 
-# If Itemization Label is blank and we have a suggestion, fill it
+# Auto-fill Itemization Label if blank and suggestion exists
 blank_item = (df["Itemization Label"] == "") & (df["Itemization Suggestion"] != "")
 df.loc[blank_item, "Itemization Label"] = df.loc[blank_item, "Itemization Suggestion"]
 
 # Stripe < $9 -> Journal subscriptions
 amount_series = pd.to_numeric(df["Amount"], errors="coerce").fillna(0.0)
 journal_mask = (
-    df["Description"].str.lower().str.contains("stripe transfer", na=False)
+    df["Description"].astype(str).str.lower().str.contains("stripe transfer", na=False)
     & (amount_series > 0)
     & (amount_series.abs() < 9)
 )
 df.loc[journal_mask, "IRS Category"] = CATEGORY_LABELS["9"]
 df.loc[journal_mask & (df["Itemization Label"] == ""), "Itemization Label"] = "Journal subscriptions"
 
-# -----------------------------
-# APPLY ITEMIZATION PRESET -> ITEMIZATION LABEL (if label is blank)
-# -----------------------------
+# Apply preset -> label if label is blank
 preset_chosen = (df["Itemization Preset"] != "") & (df["Itemization Label"] == "")
 df.loc[preset_chosen, "Itemization Label"] = df.loc[preset_chosen, "Itemization Preset"]
 
@@ -617,7 +651,6 @@ If “Potential Sponsorship = True”: confirm IRS Category 1 and enter the Spon
             "Itemization Label": st.column_config.TextColumn(
                 "Itemization Label (free text allowed)",
                 help=ITEMIZATION_HELP_TEXT,
-                placeholder="Use preset dropdown or type custom label",
             ),
             "Member/Event Label": st.column_config.TextColumn(
                 "Member/Event Label (Category 16)",
@@ -649,10 +682,9 @@ If “Potential Sponsorship = True”: confirm IRS Category 1 and enter the Spon
         key="review_editor",
     )
 
-    # Update main df with edits
     df.update(review_df)
 
-    # After edits: apply preset -> label if label blank (again)
+    # Apply preset -> label if still blank after edits
     preset_chosen2 = (df["Itemization Preset"] != "") & (df["Itemization Label"] == "")
     df.loc[preset_chosen2, "Itemization Label"] = df.loc[preset_chosen2, "Itemization Preset"]
 
