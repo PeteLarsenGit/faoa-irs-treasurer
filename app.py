@@ -170,6 +170,7 @@ ITEMIZATION_PRESETS = [
     PF_IT, PF_ACCT, PF_LEGAL, PF_MKT, PF_SERV,
     "Travel",
     "Conference/Meeting",
+    "PME Awards",
     "Fundraising Event – Gala (venue)",
     "Fundraising Event – Gala (catering)",
     "Fundraising Event – Gala (speaker fees)",
@@ -372,9 +373,9 @@ def infer_990_functional_category(
         return "Program"
 
     # Grant/scholarship labels
-    if any(x in label_common.lower() for x in ["grant", "scholarship"]):
+    if any(x in label_common.lower() for x in ["grant", "scholarship", "pme award"]):
         return "Program"
-    if any(x in label_990.lower() for x in ["grant", "scholarship"]):
+    if any(x in label_990.lower() for x in ["grant", "scholarship", "pme award"]):
         return "Program"
 
     # 990 Expense Lines 1-4 = Grants and member benefits
@@ -685,30 +686,132 @@ This section is designed so manual items are reconciled in a standardized way th
 - **IRS Form 1023 / 990-EZ** (FAOA category system), and
 - **IRS Form 990** (year-end tax lines).
 
-Fill out the sections below **in order**.
+**Fill out the sections below in order (1 → 2 → 3).** Most items only need Section 1 completed; Sections 2 and 3 are for corrections or edge cases.
 """)
 
     # ---------------------------
     # HOW TO EDIT (global)
     # ---------------------------
-    st.markdown("""
-**How to edit:**
-- Click once in a cell to edit it (dropdowns appear for dropdown columns).
-- Prefer **Itemization Preset** for standardized labels.
-- If you need a custom label, type into **Itemization Label (Common)** (free text).
-- The 990 Revenue/Expense Lines are year-end tax tags. Use them if the auto-fill is missing or clearly wrong.
-- Use **Needs Further Investigation** when something can't be tied to a known FAOA activity/purpose.
+    with st.expander("📖 HOW TO USE THIS TOOL (click to expand)", expanded=False):
+        st.markdown("""
+### Basic Editing
+- **Click once** in any cell to edit it
+- **Dropdown columns** will show a list of options when clicked
+- **Free text columns** allow you to type anything
+- Changes are applied immediately — no save button needed
+
+### Column Priority
+1. **Itemization Preset** — Use this first if a standard label fits your transaction
+2. **Itemization Label (Common)** — Use this for custom descriptions (free text)
+3. The Common label automatically copies to both 1023 and 990 labels unless you override them
+
+### When to Use Each Section
+| Section | When to Use |
+|---------|-------------|
+| **1) COMMON** | Always — this is where you label and describe the transaction |
+| **2) 1023/990-EZ** | Only if the auto-assigned IRS Category is wrong |
+| **3) Form 990** | Only if the Revenue/Expense Line or Functional Category is wrong or missing |
+
+### Key Fields Explained
+- **Itemization Preset**: Pre-defined labels that satisfy IRS requirements (recommended)
+- **Itemization Label (Common)**: Free text for custom descriptions — use IRS-friendly language
+- **Sponsor Name**: Required for donations/sponsorships over $250 (donor acknowledgment)
+- **Functional Category**: For Form 990 Part IX — Program, M&G (admin), or Fundraising
+- **Needs Further Investigation**: Check this if you can't determine what the expense was for
 """)
 
-    st.markdown("## Lines to be Manually Reviewed, Labeled, and Reconciled:")
+    with st.expander("📋 COMMON FAOA SCENARIOS & COPY-PASTE EXAMPLES (click to expand)", expanded=False):
+        st.markdown("""
+### 🎖️ BOARD TRAVEL (Executive Conclave, etc.)
+
+| Field | What to Enter |
+|-------|---------------|
+| **Itemization Label (Common)** | `Board travel – Executive Conclave` |
+| **Member/Event Label** | `Executive Board Conclave` |
+| **Event Location** | `Arlington, VA` |
+| **Event Purpose** | `Annual board governance meeting` |
+| **IRS Category (1023)** | `16 - Disbursements to/for members` |
+| **Form 990 Functional Category** | `M&G` |
+
+---
+
+### 🎺 GALA EXPENSES (band, venue, catering, etc.)
+
+| Field | What to Enter |
+|-------|---------------|
+| **Itemization Preset** | Select appropriate `Fundraising Event – Gala (...)` option |
+| **IRS Category (1023)** | `14 - Fundraising expenses` |
+| **Form 990 Functional Category** | `Fundraising` |
+
+---
+
+### 🏆 PME AWARDS
+
+| Field | What to Enter |
+|-------|---------------|
+| **Itemization Label (Common)** | `PME Awards` |
+| **IRS Category (1023)** | `15 - Contributions, gifts, grants paid out` |
+| **Form 990 Expense Line** | `2 - Grants and other assistance to domestic individuals` |
+| **Form 990 Functional Category** | `Program` |
+
+---
+
+### 🎤 MEMBER OUTREACH TRAVEL (representing FAOA at FAO events)
+
+| Field | What to Enter |
+|-------|---------------|
+| **Itemization Label (Common)** | `Member outreach – FAO Symposium` |
+| **Member/Event Label** | `FAO Symposium` |
+| **Event Purpose** | `Member recruitment and association outreach` |
+| **IRS Category (1023)** | `16 - Disbursements to/for members` |
+| **Form 990 Functional Category** | `Program` |
+
+---
+
+### 💰 SPONSORSHIP/DONATION INCOME
+
+| Field | What to Enter |
+|-------|---------------|
+| **Sponsor Name** | Actual sponsor name (REQUIRED for $250+) |
+| **Itemization Label (Common)** | `Corporate sponsorship – Gala` or `Individual donation` |
+| **IRS Category (1023)** | `1 - Gifts, grants, contributions received` |
+""")
+
+    with st.expander("⚠️ FUNCTIONAL CATEGORY QUICK GUIDE (click to expand)", expanded=False):
+        st.markdown("""
+### Form 990 Part IX — Every expense needs one of these:
+
+| Category | Use For | FAOA Examples |
+|----------|---------|---------------|
+| **Program** | Directly serves members or FAO mission | Scholarships, PME awards, Journal, chapter events, member outreach |
+| **M&G** | Admin/overhead | Board governance travel, accounting, legal, IT, bank fees |
+| **Fundraising** | Raising donations | Gala expenses, 5K race costs, donor mailings |
+
+### Quick Test
+*"Does this directly benefit members or advance the FAO profession?"*
+- **Yes** → Program
+- **No, it's admin/overhead** → M&G
+- **No, it's for raising money** → Fundraising
+""")
+
+    st.markdown("---")
+    st.markdown("## 📝 Lines to be Manually Reviewed, Labeled, and Reconciled:")
 
     # 1) COMMON
     section_header("1) COMMON (applies to BOTH 1023 and 990) — fill this first", "#e8f0fe")
     st.markdown("""
-**Use this for standardized labeling and context:**
-- **Itemization Preset** (recommended) OR **Itemization Label (Common)** (free text)
-- **Sponsor Name** for sponsorships/donations
-- For member/event items: **Member/Event Label**, **Event Location**, **Event Purpose**
+**Start here for every flagged transaction.** Enter a clear, IRS-appropriate description.
+
+| Column | When to Use | Example |
+|--------|-------------|---------|
+| **Itemization Preset** | Standard expense types (recommended) | Select `Travel` from dropdown |
+| **Itemization Label (Common)** | Custom descriptions (free text) | `Board travel – Executive Conclave (airfare)` |
+| **Sponsor Name** | Donations/sponsorships ≥$250 | `Booz Allen Hamilton` |
+| **Member/Event Label** | Any member event | `Executive Board Conclave` |
+| **Event Location** | Where event occurred | `Arlington, VA` |
+| **Event Purpose** | Brief purpose statement | `Annual board governance meeting` |
+
+💡 **Tip**: Open the "COMMON FAOA SCENARIOS" expander above for copy-paste examples.
 """)
 
     common_cols = [
@@ -753,9 +856,18 @@ Fill out the sections below **in order**.
     # 2) 1023 / 990-EZ
     section_header("2) IRS FORM 1023 / 990-EZ (FAOA category system)", "#e6f4ea")
     st.markdown("""
-Use this only if something needs to be corrected for **1023/990-EZ** reporting:
-- Confirm **IRS Category (1023)** is correct
-- Adjust **Itemization Label (1023)** only if it should differ from the common label
+**Only edit this section if the auto-assigned IRS Category is wrong.**
+
+The system auto-classifies based on transaction description. Common corrections needed:
+
+| If you see... | But it should be... | Change to |
+|---------------|---------------------|-----------|
+| `7 - Other revenue` | A sponsorship/donation | `1 - Gifts, grants, contributions received` |
+| `23 - Other expenses` | Board/member travel | `16 - Disbursements to/for members` |
+| `23 - Other expenses` | A grant or award | `15 - Contributions, gifts, grants paid out` |
+| `22 - Professional fees` | Gala vendor payment | `14 - Fundraising expenses` |
+
+💡 **Most transactions don't need changes here** — the auto-classification handles standard cases.
 """)
 
     cat_options = list(CATEGORY_LABELS.values())
@@ -784,10 +896,32 @@ Use this only if something needs to be corrected for **1023/990-EZ** reporting:
     # 3) FORM 990
     section_header("3) IRS FORM 990 (year-end tax line tagging)", "#fff4e5")
     st.markdown("""
-Use this to ensure clean year-end **Form 990** reporting:
-- Deposits: set **Form 990 Revenue Line**
-- Withdrawals: set **Form 990 Expense Line** and **Functional Category**
-- Adjust **Itemization Label (990)** only if it must differ from the common label
+**Only edit this section if the auto-assigned 990 lines or Functional Category are wrong or missing.**
+
+### Revenue Lines (for deposits/income)
+Most common for FAOA:
+- `1b - Membership dues` — AffinityPay/Stripe membership payments
+- `1f - All other contributions...` — Sponsorships, donations
+- `2 - Program service revenue` — Journal sales, Bridge program fees
+- `3 - Investment income...` — Bank interest
+
+### Expense Lines (for withdrawals)
+Most common for FAOA:
+- `17 - Travel` — Airfare, hotels, per diem
+- `19 - Conferences, conventions, and meetings` — Event venues, catering
+- `2 - Grants to domestic individuals` — Scholarships, PME awards
+- `24 - Other expenses` — Misc (Gala costs often go here)
+
+### Functional Category (IMPORTANT for Part IX)
+**Every expense needs one of these three:**
+
+| Category | Use For | FAOA Examples |
+|----------|---------|---------------|
+| **Program** | Mission-related | Scholarships, PME awards, Journal, chapters, member outreach |
+| **M&G** | Admin/overhead | Board governance travel, accounting, legal, IT, bank fees |
+| **Fundraising** | Raising money | Gala expenses, 5K race costs, donor cultivation |
+
+⚠️ **Blank Functional Category = needs your input.** See the "FUNCTIONAL CATEGORY DECISION GUIDE" expander above.
 """)
 
     f990_cols = ["_RowID", "Date", "Description", "Amount", "Form 990 Revenue Line", "Form 990 Expense Line", "Form 990 Functional Category", "Itemization Label (990)"]
@@ -832,9 +966,21 @@ functional_only_df = df[needs_functional_only].copy()
 if not functional_only_df.empty:
     st.subheader("Form 990 Functional Category Review")
     st.markdown("""
-These expenses were auto-categorized for 1023/990-EZ but need a **Functional Category** assignment for Form 990 Part IX.
+These expenses were **auto-categorized** for 1023/990-EZ but need a **Functional Category** for Form 990 Part IX.
 
-Assign each to: **Program**, **M&G** (Management & General), or **Fundraising**.
+### Quick Reference:
+| Category | When to Use | Common FAOA Examples |
+|----------|-------------|---------------------|
+| **Program** | Directly serves members or FAO mission | Journal, scholarships, chapter events, member outreach travel |
+| **M&G** | Administrative/overhead | Board governance, accounting, legal, IT, bank fees |
+| **Fundraising** | Raising donations | Gala, 5K race, donor thank-you gifts |
+
+### Decision Help:
+- **Travel**: Was it for board governance (M&G) or member outreach (Program)?
+- **Conference/Meeting**: Board meeting (M&G) or member event (Program)?
+- **Marketing**: Membership promotion (Program) or donor solicitation (Fundraising)?
+
+💡 If unsure, consider: *"Does this directly benefit members or advance the FAO profession?"* → If yes, it's likely **Program**.
 """)
 
     func_cols = ["_RowID", "Date", "Description", "Amount", "Itemization Label (Common)", "Form 990 Expense Line", "Form 990 Functional Category"]
