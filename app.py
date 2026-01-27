@@ -805,7 +805,7 @@ This section is designed so manual items are reconciled in a standardized way th
 | Column | When to Use | Example |
 |--------|-------------|---------|
 | **Itemization Preset** | Standard expense types (recommended) | Select `Travel` from dropdown |
-| **Itemization Label (Common)** | Custom descriptions (free text) | `Board travel – Executive Conclave (airfare)` |
+| **Itemization Label (Common)** | Custom descriptions (free text) | `Board travel – Executive Conclave` |
 | **Sponsor Name** | Donations/sponsorships ≥$250 | `Booz Allen Hamilton` |
 | **Member/Event Label** | Any member event | `Executive Board Conclave` |
 | **Event Location** | Where event occurred | `Arlington, VA` |
