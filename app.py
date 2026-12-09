@@ -202,7 +202,13 @@ FORM990EZ_LINES = {
     "14": "14 - Occupancy, rent, utilities, and maintenance",
     "15": "15 - Printing, publications, postage, and shipping",
     "16": "16 - Other expenses",
+    "20": "20 - Other changes in net assets (explain in Schedule O)",
 }
+
+# Deposits that aren't revenue but restore net assets from earlier years (990-EZ line 20).
+# Instructions: adjustments to earlier years' activity go on line 20, explained in Schedule O.
+OFFICER_REPAYMENT_LABEL = "Repayment of prior-year funds – former officer"
+LINE20_LABELS = {OFFICER_REPAYMENT_LABEL}
 FORM990EZ_ORDER = {label: i for i, label in enumerate(FORM990EZ_LINES.values())}
 
 # Form 990 revenue line code -> 990-EZ line code.
@@ -233,6 +239,7 @@ ITEMIZATION_PRESETS = [
     "Journal ads",
     "Journal subscriptions",
     "Misc reimbursements",
+    OFFICER_REPAYMENT_LABEL,
     "Other revenue",
     "FAOA Journal Sales",
     "FAO Bridge Program Fees",
@@ -513,6 +520,8 @@ def infer_990_revenue_line(label: str, base_line: str, amt: float) -> str:
     if amt <= 0:
         return ""
     label = (label or "").strip()
+    if label in LINE20_LABELS:
+        return ""  # not revenue: reported on 990-EZ line 20 instead
     if label in LABEL_TO_REVENUE_LINE:
         return FORM990_REVENUE_OPTIONS[LABEL_TO_REVENUE_LINE[label]]
     if label.startswith("Fundraising Event"):
@@ -577,6 +586,8 @@ def infer_990_functional_category(label_common: str, label_990: str, expense_lin
 def to_990ez_line(revenue_line: str, expense_line: str, label: str, amt: float) -> str:
     label_l = (label or "").lower()
     if amt > 0:
+        if (label or "").strip() in LINE20_LABELS:
+            return FORM990EZ_LINES["20"]
         ez = REVENUE_990_TO_EZ.get(line_code(revenue_line))
         return FORM990EZ_LINES[ez] if ez else ""
     if amt < 0:
@@ -941,6 +952,19 @@ on line 1**. This tool can't split one deposit, so record the per-ticket value s
 | **Sponsor Name** | Actual sponsor name (REQUIRED for $250+) |
 | **Itemization Label (Common)** | `Corporate sponsorship – Gala` or `Individual donation` |
 | **Form 990 Revenue Line** (Section 2) | `1f - All other contributions...` (auto), or `1c - Fundraising events` for gala sponsorships |
+
+---
+
+### ↩️ REPAYMENT FROM A FORMER OFFICER (funds taken in a prior year)
+
+| Field | What to Enter |
+|-------|---------------|
+| **Itemization Preset** | `Repayment of prior-year funds – former officer` |
+| **Event Purpose** | Short note for Schedule O, e.g. `Repayment of funds taken 2021–2022, discovered 2026` |
+| Auto-filled → **Form 990 Revenue Line** | blank — this is not revenue |
+| Auto-filled → **990-EZ Line** | `20 - Other changes in net assets` (explained in Schedule O) |
+
+⚠️ Talk to your CPA: this is likely an excess benefit transaction (990-EZ line 40b and Schedule L, Part I).
 """)
 
     with st.expander("⚠️ FUNCTIONAL CATEGORY QUICK GUIDE (click to expand)", expanded=False):
@@ -1138,6 +1162,7 @@ PART1_ROWS = [
     ("16", "Other expenses (describe in Schedule O)"),
     ("17", "Total expenses (lines 10 through 16)"),
     ("18", "Excess or (deficit) for the period (line 9 less line 17)"),
+    ("20", "Other changes in net assets recorded this period (explain in Schedule O)"),
     ("L",  "Gross receipts (line 9 + 5b + 6c + 7b) — under $200,000 for the year to file 990-EZ"),
 ]
 
@@ -1199,6 +1224,10 @@ grants_list = exp_df.loc[
     exp_df["Form 990-EZ Line"] == FORM990EZ_LINES["10"],
     ["Date", "Grant Recipient", "Itemization Label (990)", "Amount_Positive"],
 ]
+line20_detail = df.loc[
+    df["Form 990-EZ Line"] == FORM990EZ_LINES["20"],
+    ["Date", "Itemization Label (990)", "Event Purpose", "Amount"],
+]
 
 # Schedule B support: contributions by contributor
 contributors = (
@@ -1251,7 +1280,14 @@ line4 = exp_df[exp_df["Form 990 Expense Line"].str.startswith("4 ")]
 if not line4.empty:
     checks.append(f"{len(line4)} expense(s) use Form 990 line 4 (→ 990-EZ line 11, benefits to members). That line is for "
                   "insurance-type benefits of 501(c)(8)/(9)/(17) organizations; FAOA member events belong on line 19.")
-untagged = df[((df["Amount"] > 0) & (df["Form 990 Revenue Line"] == "")) | ((df["Amount"] < 0) & (df["Form 990 Expense Line"] == ""))]
+line20_rows = df[df["Form 990-EZ Line"] == FORM990EZ_LINES["20"]]
+if not line20_rows.empty:
+    checks.append(f"${line20_rows['Amount'].sum():,.2f} recorded on line 20 as a repayment of prior-year funds by a former "
+                  "officer — explain it in Schedule O. Funds a former officer took for personal use are likely an excess "
+                  "benefit transaction: if it wasn't reported on an earlier return, line 40b is 'Yes' with Schedule L, "
+                  "Part I. Confirm the treatment, and whether interest was owed, with your CPA.")
+untagged = df[(((df["Amount"] > 0) & (df["Form 990 Revenue Line"] == "")) | ((df["Amount"] < 0) & (df["Form 990 Expense Line"] == "")))
+              & (df["Form 990-EZ Line"] != FORM990EZ_LINES["20"])]
 if not untagged.empty:
     checks.append(f"{len(untagged)} transaction(s) have no Form 990 line, so they are missing from Part I.")
 journal_ads = float(rev_df.loc[rev_df["Itemization Label (990)"] == "Journal ads", "Amount"].sum())
@@ -1295,6 +1331,9 @@ st.markdown("**Line 10 — grants paid**")
 st.dataframe(grants_list, hide_index=True)
 st.markdown("**Line 16 — other expenses**")
 st.dataframe(line16_detail, hide_index=True)
+if not line20_detail.empty:
+    st.markdown("**Line 20 — other changes in net assets**")
+    st.dataframe(line20_detail, hide_index=True)
 
 st.subheader("Contributions by contributor (Schedule B support)")
 st.dataframe(contributors, hide_index=True)
@@ -1385,6 +1424,12 @@ def build_text_report(month_name: str, year_val: int) -> bytes:
         w("  (None.)\n")
     for _, r in line16_detail.iterrows():
         w(f"  {r['Description_for_Schedule_O']}: {r['Amount_Positive']:,.2f}\n")
+
+    if not line20_detail.empty:
+        w("\nSCHEDULE O — LINE 20 OTHER CHANGES IN NET ASSETS\n")
+        for _, r in line20_detail.iterrows():
+            note = f" ({r['Event Purpose']})" if r["Event Purpose"] else ""
+            w(f"  {r['Date']}  {r['Itemization Label (990)']}{note}: {r['Amount']:,.2f}\n")
 
     w("\nCONTRIBUTIONS BY CONTRIBUTOR (Schedule B support)\n")
     if contributors.empty:
