@@ -209,6 +209,14 @@ FORM990EZ_LINES = {
 # Instructions: adjustments to earlier years' activity go on line 20, explained in Schedule O.
 OFFICER_REPAYMENT_LABEL = "Repayment of prior-year funds – former officer"
 LINE20_LABELS = {OFFICER_REPAYMENT_LABEL}
+# Drafted Schedule O wording, used in the report when Event Purpose is left blank
+LINE20_SCHEDULE_O_DRAFT = {
+    OFFICER_REPAYMENT_LABEL: (
+        "Repayment by a former officer of association funds taken for personal use in prior years. "
+        "The current board discovered the matter in 2026 and the former officer repaid the amount owed. "
+        "[Add the years involved and the board's action.]"
+    ),
+}
 FORM990EZ_ORDER = {label: i for i, label in enumerate(FORM990EZ_LINES.values())}
 
 # Form 990 revenue line code -> 990-EZ line code.
@@ -960,7 +968,7 @@ on line 1**. This tool can't split one deposit, so record the per-ticket value s
 | Field | What to Enter |
 |-------|---------------|
 | **Itemization Preset** | `Repayment of prior-year funds – former officer` |
-| **Event Purpose** | Short note for Schedule O, e.g. `Repayment of funds taken 2021–2022, discovered 2026` |
+| **Event Purpose** | Optional note for Schedule O, e.g. `Repayment of funds taken 2021–2022, discovered 2026`. Leave blank and the report drafts the explanation |
 | Auto-filled → **Form 990 Revenue Line** | blank — this is not revenue |
 | Auto-filled → **990-EZ Line** | `20 - Other changes in net assets` (explained in Schedule O) |
 
@@ -1046,6 +1054,10 @@ if has_review:
     st.markdown("""
 **Only edit this section if an auto-filled line or Functional Category is wrong.**
 
+↩️ **Repayment from a former officer?** It isn't revenue, so it's not in the Revenue Line dropdown. Pick the
+`Repayment of prior-year funds – former officer` preset in **Section 1** — the Revenue Line clears and the deposit
+goes to 990-EZ line 20.
+
 | If you see... | But it is... | Change to |
 |---------------|--------------|-----------|
 | Revenue `11 - All other revenue` | A sponsorship/donation | `1f - All other contributions...` (or `1c` for gala sponsorships) |
@@ -1086,7 +1098,7 @@ Program expenses also get a **Program Service** for 990-EZ Part III; it's auto-f
             "Form 990 Revenue Line": st.column_config.SelectboxColumn(
                 "Form 990 Revenue Line",
                 options=FORM990_REVENUE_LIST,
-                help="Deposits only. Leave blank for withdrawals.",
+                help="Deposits only. Leave blank for withdrawals. Former-officer repayments: use the Section 1 preset instead.",
             ),
             "Form 990 Expense Line": st.column_config.SelectboxColumn(
                 "Form 990 Expense Line",
@@ -1428,8 +1440,13 @@ def build_text_report(month_name: str, year_val: int) -> bytes:
     if not line20_detail.empty:
         w("\nSCHEDULE O — LINE 20 OTHER CHANGES IN NET ASSETS\n")
         for _, r in line20_detail.iterrows():
-            note = f" ({r['Event Purpose']})" if r["Event Purpose"] else ""
-            w(f"  {r['Date']}  {r['Itemization Label (990)']}{note}: {r['Amount']:,.2f}\n")
+            purpose = str(r["Event Purpose"]).strip()
+            w(f"  {r['Date']}  {r['Itemization Label (990)']}: {r['Amount']:,.2f}\n")
+            if purpose:
+                w(f"      Explanation: {purpose}\n")
+            else:
+                draft = LINE20_SCHEDULE_O_DRAFT.get(r["Itemization Label (990)"], "[Explain this change in net assets.]")
+                w(f"      Draft Schedule O explanation: {draft}\n")
 
     w("\nCONTRIBUTIONS BY CONTRIBUTOR (Schedule B support)\n")
     if contributors.empty:
