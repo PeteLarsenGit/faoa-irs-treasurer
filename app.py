@@ -69,22 +69,41 @@ year = st.number_input("Report year", min_value=2000, max_value=2100, value=2026
 LARGE_SPONSOR_THRESHOLD = 500.0
 
 # ============================================================
-# CHIEF OF STAFF (1099-NEC contractor, paid monthly)
-# Names live in Streamlit secrets so they stay out of the code repository:
-#   CHIEF_OF_STAFF_KEYWORDS = "zelle jane doe, jane doe llc"   # text as it appears on the bank statement
-#   CHIEF_OF_STAFF_PAYEE    = "Jane Doe"                       # legal name from the W-9 (goes on the 1099-NEC)
+# CHIEF OF STAFF (part-time 1099-NEC contractor, paid monthly)
+# Defaults below; Streamlit secrets override them if set:
+#   CHIEF_OF_STAFF_KEYWORDS = "kate mcgrath"   # text as it appears on the bank statement (comma-separated)
+#   CHIEF_OF_STAFF_PAYEE    = "Kate McGrath"   # legal name from the W-9 (goes on the 1099-NEC)
 # ============================================================
 CHIEF_OF_STAFF_KEYWORDS = [
-    k.strip().lower() for k in str(st.secrets.get("CHIEF_OF_STAFF_KEYWORDS", "")).split(",") if k.strip()
+    k.strip().lower() for k in str(st.secrets.get("CHIEF_OF_STAFF_KEYWORDS", "kate mcgrath")).split(",") if k.strip()
 ]
-CHIEF_OF_STAFF_PAYEE = str(st.secrets.get("CHIEF_OF_STAFF_PAYEE", "")).strip()
+CHIEF_OF_STAFF_PAYEE = str(st.secrets.get("CHIEF_OF_STAFF_PAYEE", "Kate McGrath")).strip()
 
 # 990-EZ line 12 includes compensation of officers (and key employees: anyone with
 # responsibilities or powers similar to an officer's), including amounts reported on
 # Form 1099. Line 13 is for outside contractors who aren't part of the organization.
-# Set True if the board treats the Chief of Staff as an officer or key employee; the
-# person must then also be listed in 990-EZ Part IV.
+# Board decision: the Chief of Staff is NOT an officer or key employee -> line 13,
+# not listed in Part IV. Set True only if that changes.
 CHIEF_OF_STAFF_IS_OFFICER_OR_KEY_EMPLOYEE = False
+
+STATE_FILING_LABEL = "State filing fees – Virginia SCC"
+BRIDGE_PROVIDER_LABEL = "FAO Bridge Program – Your Next Jump (Tim Lo)"
+
+# Recurring vendors with a known treatment. Keywords are matched in lowercase against the
+# bank description. payee_1099 is filled in only for non-card payments (card payments are
+# reported by the card processor on Form 1099-K, not by FAOA on Form 1099-NEC).
+# To automate another vendor, add an entry.
+VENDOR_RULES = [
+    # Commonwealth of Virginia nonprofit filing fee -> 990-EZ line 16, M&G
+    {"keywords": ["virginiascc"], "expense": "24", "label": STATE_FILING_LABEL, "payee_1099": ""},
+    # Career transition provider for the FAO Bridge Program (core program) -> 990-EZ line 13, Program
+    {"keywords": ["your next jump"], "expense": "11g", "label": BRIDGE_PROVIDER_LABEL, "payee_1099": "Tim Lo (Your Next Jump)"},
+]
+
+
+def is_card_payment(description) -> bool:
+    d = str(description or "").lower()
+    return any(k in d for k in ["pos debit", "debit card", "credit card", "paypal"])
 
 CHIEF_OF_STAFF_LABEL = "Contractor – Chief of Staff (1099-NEC)"
 SHINE_LABEL = "Grant – FAO Shine Spouse"
@@ -223,6 +242,7 @@ ITEMIZATION_PRESETS = [
     "Fundraising Event – 5/10K (registrations)",
     PF_IT, PF_ACCT, PF_LEGAL, PF_MKT, PF_SERV,
     CHIEF_OF_STAFF_LABEL,
+    BRIDGE_PROVIDER_LABEL,
     "Travel",
     "Conference/Meeting",
     "Member networking event",
@@ -241,6 +261,7 @@ ITEMIZATION_PRESETS = [
     "Fundraising Event – 5/10K (marketing)",
     "Fundraising Event – 5/10K (other)",
     "Bank fees",
+    STATE_FILING_LABEL,
     "Postage",
     "Printing – FAOA Journal",
     "Supplies",
@@ -286,6 +307,7 @@ LABEL_TO_EXPENSE_LINE = {
     # Officer/key employee comp -> 990 line 5 (990-EZ line 12); otherwise management fees -> 11a (990-EZ line 13)
     CHIEF_OF_STAFF_LABEL: "5" if CHIEF_OF_STAFF_IS_OFFICER_OR_KEY_EMPLOYEE else "11a",
     "Bank fees": "24",
+    STATE_FILING_LABEL: "24",
     "Postage": "13",
     "Printing – FAOA Journal": "13",
     "Supplies": "13",
@@ -295,6 +317,12 @@ LABEL_TO_EXPENSE_LINE = {
     "Fundraising Event – Gala (marketing)": "12",
     "Fundraising Event – 5/10K (marketing)": "12",
 }
+for _rule in VENDOR_RULES:
+    LABEL_TO_EXPENSE_LINE.setdefault(_rule["label"], _rule["expense"])
+
+# Labels whose payee is known, so a hand-tagged (non-card) payment gets its 1099-NEC payee filled in
+LABEL_TO_PAYEE = {r["label"]: r["payee_1099"] for r in VENDOR_RULES if r["payee_1099"]}
+LABEL_TO_PAYEE[CHIEF_OF_STAFF_LABEL] = CHIEF_OF_STAFF_PAYEE
 
 # Part III program services (990-EZ lines 28-31). 501(c)(3)s must report expenses
 # and grants for each of their three largest programs. Rename to match how FAOA
@@ -411,19 +439,27 @@ def classify_transaction(description, amount: float) -> dict:
         if any(x in desc for x in ["sponsorship", "sponsor", "corp sponsor", "donation", "donor"]):
             return out(revenue="1f", review=True, sponsor=True)
 
-        if "interest" in desc:
+        # Bank interest, and Navy Federal savings "dividends" (credit union share dividends are interest)
+        if "interest" in desc or "dividend" in desc:
             return out(revenue="3", label="Interest on Savings")
 
     # ---------------- Expenses ----------------
     if amount < 0:
         # Chief of Staff monthly payment (checked first so "consulting" etc. in the payee name doesn't win)
+        card = is_card_payment(desc)
         if CHIEF_OF_STAFF_KEYWORDS and any(k in desc for k in CHIEF_OF_STAFF_KEYWORDS):
             return out(
                 expense=LABEL_TO_EXPENSE_LINE[CHIEF_OF_STAFF_LABEL],
                 label=CHIEF_OF_STAFF_LABEL,
-                payee_1099=CHIEF_OF_STAFF_PAYEE,
+                payee_1099="" if card else CHIEF_OF_STAFF_PAYEE,
                 review=not CHIEF_OF_STAFF_PAYEE,
             )
+
+        # Known recurring vendors
+        for rule in VENDOR_RULES:
+            if any(k in desc for k in rule["keywords"]):
+                return out(expense=rule["expense"], label=rule["label"],
+                           payee_1099="" if card else rule["payee_1099"])
 
         # FAO Shine Spouse Grants (flagged so the treasurer records the recipient)
         if any(k in desc for k in SHINE_KEYWORDS):
@@ -504,7 +540,7 @@ FUNDRAISING_TERMS = ["fundraising event", "fundraising", "gala", "5/10k", "donor
 GOVERNANCE_TERMS = ["board travel", "executive conclave", "board meeting", "board governance", "governance"]
 PROGRAM_TERMS = [
     "member networking", "networking", "chapter", "member event", "member outreach",
-    "outreach", "recruitment", "journal", "fao bridge", "bridge program",
+    "outreach", "recruitment", "journal", "fao bridge", "bridge program", "career transition",
     "grant", "scholarship", "pme award", "award", "social", "dinner", "reception",
     "event", "job fair", "career fair",
 ]
@@ -646,9 +682,11 @@ def derive_990_fields(df: pd.DataFrame) -> None:
     use_preset = (df["Itemization Preset"] != "") & ((common == "") | (common == df["_Suggested Label"]))
     df.loc[use_preset, "Itemization Label (Common)"] = df.loc[use_preset, "Itemization Preset"]
 
-    # Chief of Staff tagged by hand: fill the 1099 payee from settings if known
-    cos = (df["Itemization Label (Common)"] == CHIEF_OF_STAFF_LABEL) & (df["1099-NEC Payee"] == "")
-    df.loc[cos, "1099-NEC Payee"] = CHIEF_OF_STAFF_PAYEE
+    # Known contractors tagged by hand: fill the 1099 payee (non-card payments only)
+    for label, payee in LABEL_TO_PAYEE.items():
+        tag = ((df["Itemization Label (Common)"] == label) & (df["1099-NEC Payee"] == "")
+               & ~df["Description"].map(is_card_payment))
+        df.loc[tag, "1099-NEC Payee"] = payee
 
     blank = df["Itemization Label (990)"] == ""
     df.loc[blank, "Itemization Label (990)"] = df.loc[blank, "Itemization Label (Common)"]
@@ -792,7 +830,7 @@ Finish Section 1 before editing Section 2: changing a label in Section 1 refresh
 - **Itemization Label (Common)**: free text for custom descriptions — use IRS-friendly language. Words like *travel*, *board*, *chapter*, *outreach*, *grant* steer the auto-fill.
 - **Sponsor Name**: needed for donations/sponsorships of $250 or more (donor acknowledgment), and for Schedule B (any contributor giving $5,000+ in the year)
 - **Grant Recipient**: who received a grant, scholarship, or award — 990-EZ line 10 requires listing each grantee over $5,000 in Schedule O (organizations: name and address). For individuals (e.g. FAO Shine Spouse Grants), also note any family or employment relationship to a FAOA officer, director, or key employee — Schedule O must disclose it.
-- **1099-NEC Payee**: legal name (per W-9) of any individual or firm paid for services by check, ACH, or Zelle — the Chief of Staff, contractors, attorneys. Payments by credit card or PayPal are reported by the processor instead. Leave blank for vendors that don't get a 1099.
+- **1099-NEC Payee**: legal name (per W-9) of any individual or firm paid for services by check, ACH, or Zelle — the Chief of Staff, contractors, attorneys. Payments by debit/credit card or PayPal are reported by the processor on Form 1099-K instead, so leave the payee blank for those. Leave blank for vendors that don't get a 1099.
 - **Functional Category**: Program, M&G (admin), or Fundraising. The Program total is 990-EZ Part III line 32.
 - **Program Service (Part III)**: which FAOA program a Program expense belongs to — 501(c)(3)s must report expenses (and grants) for their three largest programs on lines 28–30
 - **Needs Further Investigation**: check this if you can't tell what the transaction was for
@@ -866,10 +904,21 @@ on line 1**. This tool can't split one deposit, so record the per-ticket value s
 
 | Field | What to Enter |
 |-------|---------------|
-| **Itemization Preset** | `Contractor – Chief of Staff (1099-NEC)` (auto-filled once the statement keywords are set in secrets) |
-| **1099-NEC Payee** | Legal name from the W-9 (auto-filled from secrets) |
-| Auto-filled → **Form 990 Expense Line** | `11a - Management` (→ 990-EZ line 13), or `5 - Officer/key employee compensation` (→ line 12) if the board treats the role as a key employee |
+| **Itemization Preset** | `Contractor – Chief of Staff (1099-NEC)` (auto-filled for payments to Kate McGrath) |
+| **1099-NEC Payee** | `Kate McGrath` (auto-filled; must match the W-9) |
+| Auto-filled → **Form 990 Expense Line** | `11a - Management` (→ 990-EZ line 13). Part-time contractor, not an officer — not listed in Part IV |
 | Auto-filled → **Functional Category** | `M&G` — change it if the month's work was mainly program work |
+
+---
+
+### 🌉 FAO BRIDGE PROGRAM — Your Next Jump (Tim Lo)
+
+| Field | What to Enter |
+|-------|---------------|
+| **Itemization Preset** | `FAO Bridge Program – Your Next Jump (Tim Lo)` (auto-filled for "Your Next Jump" payments) |
+| **1099-NEC Payee** | `Tim Lo (Your Next Jump)` (auto-filled unless paid by card) — confirm the name and entity type on the W-9 |
+| Auto-filled → **Form 990 Expense Line** | `11g - Fees for services: Other` (→ 990-EZ line 13) |
+| Auto-filled → **Functional / Program Service** | `Program` / `FAO Bridge Program` |
 
 ---
 
@@ -1210,7 +1259,8 @@ if journal_ads > 0:
     checks.append(f"Journal ad revenue this month: ${journal_ads:,.2f}. Advertising can be unrelated business income — "
                   "990-EZ line 35a asks whether UBI reached $1,000 for the year (Form 990-T). Confirm with your CPA.")
 cos_rows = exp_df[exp_df["Itemization Label (Common)"] == CHIEF_OF_STAFF_LABEL]
-if not cos_rows.empty and (cos_rows["1099-NEC Payee"].str.strip() == "").any():
+cos_noncard = cos_rows[~cos_rows["Description"].map(is_card_payment)]
+if not cos_noncard.empty and (cos_noncard["1099-NEC Payee"].str.strip() == "").any():
     checks.append("A Chief of Staff payment has no 1099-NEC Payee. Enter the legal name from the W-9, or set "
                   "CHIEF_OF_STAFF_PAYEE in the app's secrets so it fills automatically.")
 if cos_rows.empty:
