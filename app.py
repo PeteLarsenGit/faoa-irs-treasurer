@@ -101,6 +101,13 @@ VENDOR_RULES = [
 ]
 
 
+# Deposits from known sources: (bank-description keywords, Form 990 revenue line, label).
+REVENUE_VENDOR_RULES = [
+    # 5K race registrations paid out by ChronoTrack (e.g. "ACH Paid From Chronotrack Payment") -> 990-EZ line 6b
+    {"keywords": ["chronotrack"], "revenue": "8", "label": "Fundraising Event – 5/10K (registrations)"},
+]
+
+
 def is_card_payment(description) -> bool:
     d = str(description or "").lower()
     return any(k in d for k in ["pos debit", "debit card", "credit card", "paypal"])
@@ -207,6 +214,16 @@ FORM990EZ_LINES = {
 
 # Deposits that aren't revenue but restore net assets from earlier years (990-EZ line 20).
 # Instructions: adjustments to earlier years' activity go on line 20, explained in Schedule O.
+# Stripe streams (see the STRIPE section further down)
+STRIPE_MEMBERSHIP_LABEL = "Membership dues – Mighty Networks"
+STRIPE_JOURNAL_LABEL = "Journal subscriptions"                 # FAOA Journal, sold on Substack
+STRIPE_GALA_LABEL = "Fundraising Event – Gala (tickets)"       # Ticket Tailor
+STRIPE_FEE_LABEL = "Payment processing & platform fees (Stripe)"
+STRIPE_UNKNOWN_LABEL = "Stripe charge – source unknown"
+# Gross charge amounts by stream. Update these if prices change.
+MEMBERSHIP_PRICES = {60.0, 10.0}   # Mighty Networks: member $60, spouse $10 (2% platform fee)
+JOURNAL_PRICES = {50.0, 5.0}       # Substack: annual $50, monthly $5 (10% platform fee)
+
 OFFICER_REPAYMENT_LABEL = "Repayment of prior-year funds – former officer"
 LINE20_LABELS = {OFFICER_REPAYMENT_LABEL}
 # Drafted Schedule O wording, used in the report when Event Purpose is left blank
@@ -244,6 +261,7 @@ EXPENSE_990_TO_EZ = {
 ITEMIZATION_PRESETS = [
     "",
     "Interest on Savings",
+    STRIPE_MEMBERSHIP_LABEL,
     "Journal ads",
     "Journal subscriptions",
     "Misc reimbursements",
@@ -276,6 +294,7 @@ ITEMIZATION_PRESETS = [
     "Fundraising Event – 5/10K (marketing)",
     "Fundraising Event – 5/10K (other)",
     "Bank fees",
+    STRIPE_FEE_LABEL,
     STATE_FILING_LABEL,
     "Postage",
     "Printing – FAOA Journal",
@@ -299,6 +318,8 @@ LABEL_TO_REVENUE_LINE = {
     # Advertising in the Journal: not program service revenue; may be unrelated
     # business income (990-EZ line 35a asks about UBI of $1,000 or more)
     "Journal ads": "11",
+    STRIPE_MEMBERSHIP_LABEL: "1b",
+    STRIPE_UNKNOWN_LABEL: "11",
     # Event income: retail value of what attendees get -> 6b; anything paid above
     # that value is a contribution (line 1). Sponsorships are contributions.
     "Fundraising Event – Gala (tickets)": "8",
@@ -327,6 +348,7 @@ LABEL_TO_EXPENSE_LINE = {
     "Printing – FAOA Journal": "13",
     "Supplies": "13",
     "Misc operating expense": "24",
+    STRIPE_FEE_LABEL: "24",
     # Event marketing solicits contributions: not a direct event cost (6c), so it
     # stays on the expense lines (990-EZ line 16)
     "Fundraising Event – Gala (marketing)": "12",
@@ -408,8 +430,9 @@ PROFESSIONAL_FEES_IT_KEYWORDS = [
     "stripe", "cardconnect",
     "apple.com",
     "mighty networks", "mighty network",
+    "quickbooks", "qbooks",  # accounting software subscription, not an accountant's fee
 ]
-PROFESSIONAL_FEES_ACCT_KEYWORDS = ["cpa", "accounting", "bookkeeping", "tax prep", "tax preparation", "quickbooks", "qbooks"]
+PROFESSIONAL_FEES_ACCT_KEYWORDS = ["cpa", "accounting", "bookkeeping", "tax prep", "tax preparation"]
 PROFESSIONAL_FEES_LEGAL_KEYWORDS = ["cooley", "legal", "attorney", "law firm", "counsel"]
 PROFESSIONAL_FEES_MKT_KEYWORDS = ["advertis", "marketing", "promotion", "promo", "facebook ads", "google ads", "linkedin ads", "adwords", "sponsored post"]
 PROFESSIONAL_FEES_SERVICES_KEYWORDS = ["consulting", "consultant", "contractor", "upwork"]
@@ -443,6 +466,10 @@ def classify_transaction(description, amount: float) -> dict:
 
     # ---------------- Revenue ----------------
     if amount > 0:
+        for rule in REVENUE_VENDOR_RULES:
+            if any(k in desc for k in rule["keywords"]):
+                return out(revenue=rule["revenue"], label=rule["label"])
+
         if "affinipay" in desc:
             return out(revenue="1b")
 
@@ -593,9 +620,10 @@ def infer_990_functional_category(label_common: str, label_990: str, expense_lin
 
 def to_990ez_line(revenue_line: str, expense_line: str, label: str, amt: float) -> str:
     label_l = (label or "").lower()
-    if amt > 0:
-        if (label or "").strip() in LINE20_LABELS:
-            return FORM990EZ_LINES["20"]
+    if amt > 0 and (label or "").strip() in LINE20_LABELS:
+        return FORM990EZ_LINES["20"]
+    # Revenue rows, including refunds (negative amounts that carry a revenue line)
+    if revenue_line and (amt > 0 or not expense_line):
         ez = REVENUE_990_TO_EZ.get(line_code(revenue_line))
         return FORM990EZ_LINES[ez] if ez else ""
     if amt < 0:
@@ -671,7 +699,7 @@ def fill_blank(df: pd.DataFrame, col: str, mask: pd.Series, values_fn) -> None:
 
 
 def fill_functional(df: pd.DataFrame) -> None:
-    mask = (df["Form 990 Functional Category"] == "") & (df["Amount"] < 0)
+    mask = (df["Form 990 Functional Category"] == "") & (df["Amount"] < 0) & (df["Form 990 Expense Line"] != "")
     fill_blank(
         df, "Form 990 Functional Category", mask,
         lambda r: infer_990_functional_category(
@@ -723,9 +751,183 @@ def derive_990_fields(df: pd.DataFrame) -> None:
 
 
 # ============================================================
+# STRIPE (optional)
+# Every Stripe payout reaches the bank as one "Stripe Transfer" deposit that mixes
+# Mighty Networks dues, Substack Journal subscriptions and Ticket Tailor gala tickets,
+# net of fees. With Stripe's payments export, each deposit is replaced by its gross
+# revenue per stream, any refunds, and one fee line — together equal to the deposit.
+# ============================================================
+STREAM_LABEL = {"membership": STRIPE_MEMBERSHIP_LABEL, "journal": STRIPE_JOURNAL_LABEL,
+                "gala": STRIPE_GALA_LABEL, "unknown": STRIPE_UNKNOWN_LABEL}
+STREAM_REVENUE = {"membership": "1b", "journal": "2", "gala": "8", "unknown": "11"}
+STRIPE_REQUIRED = ["Created date (UTC)", "Amount", "Fee", "Status", "Transfer"]
+
+
+def stripe_stream(desc: str, ticket_tailor: str, amount: float, fee: float) -> str:
+    if ticket_tailor.strip() or desc.startswith("Order for "):
+        return "gala"
+    if amount in MEMBERSHIP_PRICES:
+        return "membership"
+    if amount in JOURNAL_PRICES:
+        return "journal"
+    # Unknown price: use the platform's cut on top of Stripe's 2.9% + 30c
+    # (Mighty Networks takes 2%, Substack 10%)
+    extra = (fee - (amount * 0.029 + 0.30)) / amount if amount else 0.0
+    if extra >= 0.06:
+        return "journal"
+    if extra >= 0.005:
+        return "membership"
+    return "unknown"
+
+
+def load_stripe(file) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Returns (paid charges that went into a payout, refund events)."""
+    s = pd.read_csv(file, dtype=str, keep_default_na=False)
+    missing = [c for c in STRIPE_REQUIRED if c not in s.columns]
+    if missing:
+        raise ValueError(f"Stripe file is missing column(s): {', '.join(missing)}. "
+                         "Export from Stripe → Payments → Export with all columns.")
+    for c in ["Description", "TicketTailor (metadata)", "event_name (metadata)", "Amount Refunded", "Refunded date (UTC)"]:
+        if c not in s.columns:
+            s[c] = ""
+    s["Amount"] = s["Amount"].map(coerce_amount)
+    s["Fee"] = s["Fee"].map(coerce_amount)
+    s["Amount Refunded"] = s["Amount Refunded"].map(coerce_amount)
+    s["created"] = pd.to_datetime(s["Created date (UTC)"], errors="coerce")
+    s["refunded"] = pd.to_datetime(s["Refunded date (UTC)"], errors="coerce")
+    paid = s[s["Status"].str.lower().eq("paid")].copy()
+    paid["stream"] = [stripe_stream(d, t, a, f) for d, t, a, f in
+                      zip(paid["Description"], paid["TicketTailor (metadata)"], paid["Amount"], paid["Fee"])]
+    charges = paid[paid["Transfer"].str.strip() != ""].copy()
+    refunds = paid[(paid["Amount Refunded"] > 0) & paid["refunded"].notna()][
+        ["refunded", "Amount Refunded", "stream"]].reset_index(drop=True)
+    return charges, refunds
+
+
+def _bank_date(x):
+    return pd.to_datetime(x, errors="coerce")
+
+
+def expand_stripe_deposits(bank: pd.DataFrame, charges: pd.DataFrame, refunds: pd.DataFrame):
+    """Replace matched 'Stripe Transfer' deposits with per-stream rows. Returns (new bank df, recon table)."""
+    payouts = (charges.assign(net=charges["Amount"] - charges["Fee"])
+               .groupby("Transfer").agg(net=("net", "sum"), last=("created", "max")).reset_index())
+    payouts["net"] = payouts["net"].round(2)
+    used_payouts, used_refunds = set(), set()
+    out_rows, recon = [], []
+
+    is_stripe = bank["Description"].astype(str).str.lower().str.contains("stripe transfer") & (bank["Amount"] > 0)
+    order = sorted(bank.index[is_stripe], key=lambda i: (_bank_date(bank.at[i, "Date"]), i))
+    matches = {}
+    for i in order:
+        amt, d = round(float(bank.at[i, "Amount"]), 2), _bank_date(bank.at[i, "Date"])
+        if pd.isna(d):
+            continue
+        cand = payouts[~payouts["Transfer"].isin(used_payouts)
+                       & (payouts["last"].dt.normalize() <= d)
+                       & (payouts["last"] >= d - pd.Timedelta(days=10))].sort_values("last", ascending=False)
+        hit, hit_refunds = None, []
+        exact = cand[cand["net"] == amt]
+        if len(exact):
+            hit = exact.iloc[0]
+        else:
+            # Deposit short by refunds Stripe took out of this payout?
+            avail = refunds[~refunds.index.isin(used_refunds)
+                            & (refunds["refunded"].dt.normalize() >= d - pd.Timedelta(days=6))
+                            & (refunds["refunded"].dt.normalize() <= d)]
+            idx = list(avail.index)
+            combos = [[a] for a in idx] + [[a, b] for k, a in enumerate(idx) for b in idx[k + 1:]]
+            for _, p in cand.iterrows():
+                for combo in combos:
+                    if round(p["net"] - refunds.loc[combo, "Amount Refunded"].sum(), 2) == amt:
+                        hit, hit_refunds = p, combo
+                        break
+                if hit is not None:
+                    break
+        if hit is not None:
+            used_payouts.add(hit["Transfer"])
+            used_refunds.update(hit_refunds)
+            matches[i] = (hit["Transfer"], hit_refunds)
+
+    for i, r in bank.iterrows():
+        if i not in matches:
+            row = r.to_dict()
+            if is_stripe.get(i, False):
+                row["_Stripe Unmatched"] = True
+                recon.append({"Date": r["Date"], "Deposit": r["Amount"], "Payout": "",
+                              "Status": "NOT MATCHED — tagged as dues, please review"})
+            out_rows.append(row)
+            continue
+        transfer, refund_idx = matches[i]
+        ch = charges[charges["Transfer"] == transfer]
+        base = r.to_dict()
+        parts = {}
+        for stream, g in ch.groupby("stream"):
+            row = dict(base)
+            n = len(g)
+            row.update({"Amount": round(g["Amount"].sum(), 2),
+                        "Description": f"{r['Description']} | {STREAM_LABEL[stream]} ({n} charge{'s' if n != 1 else ''})",
+                        "_Stripe": True, "_Stripe Label": STREAM_LABEL[stream],
+                        "_Stripe Rev": STREAM_REVENUE[stream], "_Stripe Exp": "",
+                        "_Stripe Review": stream == "unknown"})
+            if stream == "gala":
+                names = [e for e in g["event_name (metadata)"].unique() if e]
+                if names:
+                    row["Member/Event Label"] = names[0]
+            out_rows.append(row)
+            parts[STREAM_LABEL[stream]] = row["Amount"]
+        for k in refund_idx:
+            rf = refunds.loc[k]
+            row = dict(base)
+            label = STREAM_LABEL[rf["stream"]]
+            row.update({"Amount": -round(rf["Amount Refunded"], 2),
+                        "Description": f"{r['Description']} | Refund – {label} (refunded {rf['refunded'].date()})",
+                        "_Stripe": True, "_Stripe Label": f"Refund – {label}",
+                        "_Stripe Rev": STREAM_REVENUE[rf["stream"]], "_Stripe Exp": "", "_Stripe Review": False,
+                        "Form 990 Revenue Line": FORM990_REVENUE_OPTIONS[STREAM_REVENUE[rf["stream"]]]})
+            out_rows.append(row)
+        fees = round(ch["Fee"].sum(), 2)
+        if fees:
+            row = dict(base)
+            row.update({"Amount": -fees, "Description": f"{r['Description']} | {STRIPE_FEE_LABEL}",
+                        "_Stripe": True, "_Stripe Label": STRIPE_FEE_LABEL,
+                        "_Stripe Rev": "", "_Stripe Exp": "24", "_Stripe Review": False})
+            out_rows.append(row)
+        rec = {"Date": r["Date"], "Deposit": r["Amount"], "Payout": transfer,
+               "Status": "Matched" + (" (after refund)" if refund_idx else "")}
+        rec.update(parts)
+        rec["Refunds"] = -round(refunds.loc[refund_idx, "Amount Refunded"].sum(), 2) if refund_idx else 0.0
+        rec["Fees"] = -fees
+        recon.append(rec)
+
+    new = pd.DataFrame(out_rows)
+    for c in ["_Stripe", "_Stripe Review", "_Stripe Unmatched"]:
+        new[c] = new[c].fillna(False).astype(bool) if c in new.columns else False
+    for c in ["_Stripe Label", "_Stripe Rev", "_Stripe Exp"]:
+        new[c] = new[c].fillna("") if c in new.columns else ""
+    return new, pd.DataFrame(recon).fillna(0.0)
+
+
+# ============================================================
 # FILE UPLOAD
 # ============================================================
 uploaded_file = st.file_uploader("Upload a bank statement (CSV or Excel)", type=["csv", "xlsx"])
+stripe_file = st.file_uploader(
+    "Optional but recommended: Stripe payments export (CSV)",
+    type=["csv"],
+    help="Splits each 'Stripe Transfer' deposit into Mighty Networks dues, Substack Journal subscriptions "
+         "and Ticket Tailor gala tickets, reported gross with fees as an expense.",
+)
+with st.expander("How to export payments from Stripe"):
+    st.markdown("""
+1. In the Stripe Dashboard, open **Payments** and click **Export**.
+2. Date range: **January 1 of this year** through the **last day of this bank statement**. Starting in
+   January lets the tool see refunds of older charges, which come out of later payouts.
+3. Columns: **All**. Download the CSV and upload it here with the bank statement.
+
+The tool only uses amounts, fees, payout IDs, refund dates and the Ticket Tailor event name. No customer
+details are carried into the monthly CSV.
+""")
 if uploaded_file is None:
     st.info("Upload a bank statement file to begin.")
     st.stop()
@@ -754,6 +956,33 @@ df = df.dropna(subset=["Description"])
 st.subheader("Raw data preview")
 st.dataframe(df.head())
 
+stripe_recon = pd.DataFrame()
+if stripe_file is not None:
+    try:
+        stripe_charges, stripe_refunds = load_stripe(stripe_file)
+        df, stripe_recon = expand_stripe_deposits(df.reset_index(drop=True), stripe_charges, stripe_refunds)
+    except Exception as e:
+        st.error(f"Could not use the Stripe file: {e}")
+        stripe_recon = pd.DataFrame()
+for c in ["_Stripe", "_Stripe Review", "_Stripe Unmatched"]:
+    if c not in df.columns:
+        df[c] = False
+for c in ["_Stripe Label", "_Stripe Rev", "_Stripe Exp"]:
+    if c not in df.columns:
+        df[c] = ""
+
+if not stripe_recon.empty:
+    n_bad = int((~stripe_recon["Status"].str.startswith("Matched")).sum())
+    with st.expander(f"Stripe reconciliation — {len(stripe_recon) - n_bad} of {len(stripe_recon)} deposits matched",
+                     expanded=n_bad > 0):
+        if n_bad:
+            st.warning(
+                f"{n_bad} Stripe deposit(s) couldn't be matched to a payout. They stay tagged as membership dues and "
+                "are flagged for review. Usual causes: the Stripe export doesn't start early enough (payouts arrive "
+                "about 2 days after the charges), or a refund or adjustment isn't in the export."
+            )
+        st.dataframe(stripe_recon, hide_index=True)
+
 if "Date" not in df.columns:
     df["Date"] = ""
 
@@ -776,6 +1005,21 @@ cls = pd.DataFrame(
     [classify_transaction(d, a) for d, a in zip(df["Description"], df["Amount"])],
     index=df.index,
 )
+# Rows built from the Stripe export carry their own treatment
+stripe_rows = df["_Stripe"].astype(bool)
+if stripe_rows.any():
+    cls.loc[stripe_rows, "ignore"] = False
+    cls.loc[stripe_rows, "label"] = df.loc[stripe_rows, "_Stripe Label"]
+    cls.loc[stripe_rows, "revenue_line"] = [
+        FORM990_REVENUE_OPTIONS[c] if c and a > 0 else ""
+        for c, a in zip(df.loc[stripe_rows, "_Stripe Rev"], df.loc[stripe_rows, "Amount"])
+    ]
+    cls.loc[stripe_rows, "expense_line"] = [FORM990_EXPENSE_OPTIONS[c] if c else "" for c in df.loc[stripe_rows, "_Stripe Exp"]]
+    cls.loc[stripe_rows, "needs_review"] = df.loc[stripe_rows, "_Stripe Review"]
+    cls.loc[stripe_rows, "potential_sponsor"] = False
+    cls.loc[stripe_rows, "payee_1099"] = ""
+cls.loc[df["_Stripe Unmatched"].astype(bool), "needs_review"] = True
+
 keep = ~cls["ignore"].astype(bool)
 df, cls = df[keep].copy(), cls[keep]
 
@@ -1137,6 +1381,9 @@ df["Form 990-EZ Line"] = [
     for r, e, l, a in zip(df["Form 990 Revenue Line"], df["Form 990 Expense Line"], df["Itemization Label (990)"], df["Amount"])
 ]
 
+# A line 20 repayment is not a contribution: clear the classifier's sponsorship hint
+df.loc[df["Form 990-EZ Line"] == FORM990EZ_LINES["20"], "Potential Sponsorship"] = False
+
 # ============================================================
 # FINAL TABLE
 # ============================================================
@@ -1180,10 +1427,12 @@ PART1_ROWS = [
 
 
 def build_part1(df: pd.DataFrame) -> pd.DataFrame:
-    v = {
-        code: float(df.loc[df["Form 990-EZ Line"] == label, "Amount"].abs().sum())
-        for code, label in FORM990EZ_LINES.items()
-    }
+    # Revenue lines add signed amounts (refunds reduce them); expense lines flip the sign
+    revenue_codes = {"1", "2", "3", "4", "5a", "6a", "6b", "7a", "8", "20"}
+    v = {}
+    for code, label in FORM990EZ_LINES.items():
+        total = float(df.loc[df["Form 990-EZ Line"] == label, "Amount"].sum())
+        v[code] = total if code in revenue_codes else -total
     v["5b"] = 0.0  # cost basis of assets sold: not in bank data
     v["7b"] = 0.0  # cost of goods sold: not in bank data
     v["5c"] = v["5a"] - v["5b"]
@@ -1193,7 +1442,7 @@ def build_part1(df: pd.DataFrame) -> pd.DataFrame:
     v["17"] = sum(v[c] for c in ["10", "11", "12", "13", "14", "15", "16"])
     v["18"] = v["9"] - v["17"]
     v["L"] = v["9"] + v["5b"] + v["6c"] + v["7b"]
-    return pd.DataFrame([{"Line": c, "Description": d, "Amount": round(v[c], 2)} for c, d in PART1_ROWS])
+    return pd.DataFrame([{"Line": c, "Description": d, "Amount": round(v[c], 2) + 0.0} for c, d in PART1_ROWS])
 
 
 def label_or_placeholder(s: pd.Series) -> pd.Series:
@@ -1202,8 +1451,8 @@ def label_or_placeholder(s: pd.Series) -> pd.Series:
 
 part1 = build_part1(df)
 
-rev_df = df[df["Amount"] > 0].copy()
-exp_df = df[df["Amount"] < 0].copy()
+rev_df = df[df["Form 990 Revenue Line"] != ""].copy()   # includes refunds (negative)
+exp_df = df[(df["Amount"] < 0) & (df["Form 990 Revenue Line"] == "")].copy()
 exp_df["Amount_Positive"] = exp_df["Amount"].abs()
 
 # Line 6b parenthetical: fundraising-event contributions already reported on line 1
@@ -1292,14 +1541,27 @@ line4 = exp_df[exp_df["Form 990 Expense Line"].str.startswith("4 ")]
 if not line4.empty:
     checks.append(f"{len(line4)} expense(s) use Form 990 line 4 (→ 990-EZ line 11, benefits to members). That line is for "
                   "insurance-type benefits of 501(c)(8)/(9)/(17) organizations; FAOA member events belong on line 19.")
+if not stripe_recon.empty:
+    unmatched = stripe_recon[~stripe_recon["Status"].str.startswith("Matched")]
+    if not unmatched.empty:
+        checks.append(f"{len(unmatched)} Stripe deposit(s) totaling ${unmatched['Deposit'].sum():,.2f} weren't matched to a Stripe "
+                      "payout and are still tagged as membership dues (net of fees). Re-export Stripe payments from January 1 "
+                      "through the statement end, or re-tag them by hand.")
+elif df["Description"].str.lower().str.contains("stripe transfer").any():
+    checks.append("Stripe deposits were tagged as membership dues because no Stripe export was uploaded. Upload the "
+                  "Stripe payments export to split them into dues, Journal and gala revenue (gross, with fees as an expense).")
+chrono = df[df["Description"].str.lower().str.contains("chronotrack") & (df["Amount"] > 0)]
+if not chrono.empty:
+    checks.append(f"ChronoTrack 5K payouts (${chrono['Amount'].sum():,.2f}) are recorded as deposited, which is likely net of "
+                  "ChronoTrack's fees. Line 6b should be gross: from ChronoTrack's payout report, add the fees as an expense "
+                  "(preset 'Fundraising Event – 5/10K (other)') and any donations made at registration as contributions (line 1).")
 line20_rows = df[df["Form 990-EZ Line"] == FORM990EZ_LINES["20"]]
 if not line20_rows.empty:
     checks.append(f"${line20_rows['Amount'].sum():,.2f} recorded on line 20 as a repayment of prior-year funds by a former "
                   "officer — explain it in Schedule O. Funds a former officer took for personal use are likely an excess "
                   "benefit transaction: if it wasn't reported on an earlier return, line 40b is 'Yes' with Schedule L, "
                   "Part I. Confirm the treatment, and whether interest was owed, with your CPA.")
-untagged = df[(((df["Amount"] > 0) & (df["Form 990 Revenue Line"] == "")) | ((df["Amount"] < 0) & (df["Form 990 Expense Line"] == "")))
-              & (df["Form 990-EZ Line"] != FORM990EZ_LINES["20"])]
+untagged = df[(df["Form 990-EZ Line"] == "") & (df["Amount"] != 0)]
 if not untagged.empty:
     checks.append(f"{len(untagged)} transaction(s) have no Form 990 line, so they are missing from Part I.")
 journal_ads = float(rev_df.loc[rev_df["Itemization Label (990)"] == "Journal ads", "Amount"].sum())
