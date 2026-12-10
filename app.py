@@ -920,10 +920,13 @@ stripe_file = st.file_uploader(
 )
 with st.expander("How to export payments from Stripe"):
     st.markdown("""
-1. In the Stripe Dashboard, open **Payments** and click **Export**.
-2. Date range: **January 1 of this year** through the **last day of this bank statement**. Starting in
-   January lets the tool see refunds of older charges, which come out of later payouts.
-3. Columns: **All**. Download the CSV and upload it here with the bank statement.
+1. In the Stripe Dashboard, go to **Transactions → Payments** (keep the **All** filter).
+2. Set **Date** to **is between January 1 of this year and today**.
+3. Click the **Export** button (top right, next to *Create payment*), choose **all columns**, and download the CSV.
+
+One year-to-date export works for every month: the tool only uses the payouts that match deposits on the
+bank statement you upload and ignores the rest. Starting on January 1 lets it see refunds of older charges,
+which come out of later payouts. Download a fresh copy when you run a newer month.
 
 The tool only uses amounts, fees, payout IDs, refund dates and the Ticket Tailor event name. No customer
 details are carried into the monthly CSV.
@@ -1546,7 +1549,7 @@ if not stripe_recon.empty:
     if not unmatched.empty:
         checks.append(f"{len(unmatched)} Stripe deposit(s) totaling ${unmatched['Deposit'].sum():,.2f} weren't matched to a Stripe "
                       "payout and are still tagged as membership dues (net of fees). Re-export Stripe payments from January 1 "
-                      "through the statement end, or re-tag them by hand.")
+                      "through today (Transactions → Payments → Export), or re-tag them by hand.")
 elif df["Description"].str.lower().str.contains("stripe transfer").any():
     checks.append("Stripe deposits were tagged as membership dues because no Stripe export was uploaded. Upload the "
                   "Stripe payments export to split them into dues, Journal and gala revenue (gross, with fees as an expense).")
